@@ -78,6 +78,11 @@ type Group struct {
 	SkipForks    bool       `yaml:"skip_forks"`
 	Visibility   Visibility `yaml:"visibility"`
 
+	// Topics are GitHub repository topics a repository has to carry, every one
+	// of them, to be selected. Normalised to lowercase, which is the only case
+	// GitHub stores a topic in.
+	Topics []string `yaml:"topics,omitempty"`
+
 	// written is the set of keys the file itself set on this group. The
 	// defaults make an omitted filter and a written one look the same once
 	// decoded, and a filter is only an error where the file wrote it.
@@ -361,6 +366,11 @@ func (c *Config) normalize() {
 		}
 	}
 
+	for name, group := range c.Groups {
+		group.Topics = normalizeTopics(group.Topics)
+		c.Groups[name] = group
+	}
+
 	// Renames are matched against label names, so they are trimmed the same
 	// way: a trailing space in "to" would otherwise fail validation against a
 	// label that looks identical.
@@ -368,6 +378,28 @@ func (c *Config) normalize() {
 		c.Renames[i].From = strings.TrimSpace(c.Renames[i].From)
 		c.Renames[i].To = strings.TrimSpace(c.Renames[i].To)
 	}
+}
+
+// normalizeTopics trims and lowercases each topic and drops repeats, keeping
+// the order the file wrote them in. GitHub stores topics in lowercase only, so
+// `Docker` can only ever have meant `docker`. Whether what is left is a topic
+// GitHub would accept is checkGroupFilters' question.
+func normalizeTopics(topics []string) []string {
+	if len(topics) == 0 {
+		return topics
+	}
+
+	out := make([]string, 0, len(topics))
+
+	for _, topic := range topics {
+		topic = strings.ToLower(strings.TrimSpace(topic))
+
+		if !slices.Contains(out, topic) {
+			out = append(out, topic)
+		}
+	}
+
+	return out
 }
 
 // normalizeColor strips one leading # and lowercases the rest. Whether what is

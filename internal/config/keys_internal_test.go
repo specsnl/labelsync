@@ -34,7 +34,7 @@ func TestParse_UnknownKeys(t *testing.T) {
 		{
 			name: "group",
 			yaml: "version: 1\ngroups:\n  php-images:\n    org: specsnl\n    topic: docker\n",
-			want: `unknown config key: line 5: "topic" in group "php-images"`,
+			want: `unknown config key: line 5: "topic" in group "php-images" — did you mean "topics"?`,
 		},
 		{
 			name: "group, misspelt filter",
@@ -155,7 +155,7 @@ func TestYAMLFields(t *testing.T) {
 		{reflect.TypeFor[Defaults](), []string{"groups"}},
 		{reflect.TypeFor[Group](), []string{
 			"exclude", "include", "include_groups", "org", "repos",
-			"skip_archived", "skip_forks", "user", "visibility",
+			"skip_archived", "skip_forks", "topics", "user", "visibility",
 		}},
 		{reflect.TypeFor[Label](), []string{"color", "description", "groups", "name"}},
 		{reflect.TypeFor[Rename](), []string{"from", "to"}},
@@ -191,7 +191,8 @@ func TestClosestKey(t *testing.T) {
 		unknown string
 		want    string
 	}{
-		{"topic", ""},
+		{"topic", "topics"},
+		{"tags", ""},
 		{"Org", "org"},
 		{"skip_fork", "skip_forks"},
 		{"includes", "include"},

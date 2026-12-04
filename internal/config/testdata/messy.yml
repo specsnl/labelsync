@@ -16,6 +16,10 @@ groups:
 
   bare:
 
+  topical:
+    org: specsnl
+    topics: ["  Docker ", php, DOCKER]
+
 defaults:
   groups: [defaulted]
 

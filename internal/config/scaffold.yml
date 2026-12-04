@@ -22,8 +22,8 @@ version: 1
 # ── Repository selectors ──────────────────────────────────────────────
 #
 # A group has exactly one source: org, user, repos, or include_groups.
-# include, exclude, skip_archived, skip_forks, and visibility apply to the org
-# and user sources only — a repos entry names a repository outright and is
+# include, exclude, skip_archived, skip_forks, visibility, and topics apply to
+# the org and user sources only — a repos entry names a repository outright and is
 # never filtered out from under you, so a repos group cannot set them.
 groups:
   everything:
@@ -32,6 +32,12 @@ groups:
     skip_archived: true          # default: true
     skip_forks: true             # default: true
     visibility: all              # all | public | private   (default: all)
+
+  # topics narrows an org or user group to the repositories carrying every
+  # topic listed — here, every image repository of the org that is PHP.
+  php-images:
+    org: your-org
+    topics: [docker, php]
 
   websites:
     repos:

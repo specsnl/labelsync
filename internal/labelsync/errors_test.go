@@ -35,6 +35,7 @@ var allSentinels = []struct {
 	{"ErrUnknownGroup", labelsync.ErrUnknownGroup, "unknown_group"},
 	{"ErrAmbiguousGroupSource", labelsync.ErrAmbiguousGroupSource, "ambiguous_group_source"},
 	{"ErrInvalidGroupFilter", labelsync.ErrInvalidGroupFilter, "invalid_group_filter"},
+	{"ErrInvalidTopic", labelsync.ErrInvalidTopic, "invalid_topic"},
 	{"ErrCyclicGroup", labelsync.ErrCyclicGroup, "cyclic_group"},
 	{"ErrInvalidRepoRef", labelsync.ErrInvalidRepoRef, "invalid_repo_ref"},
 	{"ErrInvalidRename", labelsync.ErrInvalidRename, "invalid_rename"},

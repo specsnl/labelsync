@@ -20,6 +20,12 @@ import (
 // apart from a name and is taken literally.
 var repoNamePattern = regexp.MustCompile(`^[\w.-]+$`)
 
+// topicPattern is GitHub's own rule for a topic: lowercase letters, digits, and
+// hyphens, starting with a letter or digit, at most 50 characters. Topics are
+// lowercased before they get here, so an uppercase letter is never the reason
+// one fails.
+var topicPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,49}$`)
+
 // SourceKind names where a selector's repositories come from. There is no kind
 // for include_groups: composition is flattened away during resolution, so what
 // a composed group leaves behind is the selectors of the groups it includes.
@@ -55,6 +61,11 @@ type Repo struct {
 	Archived bool
 	Fork     bool
 	Private  bool
+
+	// Topics are the repository's GitHub topics, as the listing returns them.
+	// Like the flags above, they are unknown — empty — for a repository nobody
+	// enumerated or looked up.
+	Topics []string
 
 	// HasIssues is whether the repository has issues enabled, and nil when that
 	// is not known. It is **not** a filter and nothing skips on it: the GH-17
@@ -126,6 +137,9 @@ type Selector struct {
 	SkipForks    bool
 	Visibility   Visibility
 
+	// Topics must all be on a repository for it to be selected.
+	Topics []string
+
 	// AuthenticatedUser records which of the two user endpoints enumeration has
 	// to call. GET /user/repos?affiliation=owner sees private repositories but
 	// only for the token's own user; GET /users/{user}/repos works for anyone
@@ -144,6 +158,7 @@ const (
 	rejectedFork       = "a fork, and skip_forks is on"
 	rejectedNotInclude = "matched by no include glob"
 	rejectedExclude    = "matched by an exclude glob"
+	rejectedTopic      = "missing topic: "
 )
 
 // Matches reports whether repo belongs to this selector. It answers the same
@@ -196,7 +211,35 @@ func (s Selector) Reject(repo Repo) string {
 		return rejectedExclude
 	}
 
+	if missing := s.missingTopic(repo); missing != "" {
+		return rejectedTopic + missing
+	}
+
 	return ""
+}
+
+// missingTopic returns the first of the selector's topics the repository does
+// not carry, or "" when it carries them all.
+func (s Selector) missingTopic(repo Repo) string {
+	for _, topic := range s.Topics {
+		if !slices.ContainsFunc(repo.Topics, func(have string) bool { return strings.EqualFold(have, topic) }) {
+			return topic
+		}
+	}
+
+	return ""
+}
+
+// NeedsMetadata reports whether deciding membership takes more than a
+// repository's name: whether it is archived, a fork, private, or which topics
+// it carries. Enumeration always knows these; a repository named with --repo
+// only does once it has been looked up.
+func (s Selector) NeedsMetadata() bool {
+	if s.Kind == SourceRepos {
+		return false
+	}
+
+	return s.SkipArchived || s.SkipForks || s.Visibility != VisibilityAll || len(s.Topics) > 0
 }
 
 // matches reports whether repo has the visibility this value asks for. An
@@ -350,6 +393,18 @@ func (r *Resolution) Selectors() []Selector {
 	return out
 }
 
+// NeedsLookup reports whether deciding which groups select repo takes more than
+// its owner and name — whether some org or user selector for its owner filters
+// on something only GitHub knows about it. It is the question a --repo target
+// is asked: one that never went through enumeration has no metadata, and
+// judging it without would let skip_archived, skip_forks, visibility, and
+// topics all pass by default.
+func (r *Resolution) NeedsLookup(repo Repo) bool {
+	return slices.ContainsFunc(r.Selectors(), func(s Selector) bool {
+		return s.NeedsMetadata() && strings.EqualFold(s.Owner, repo.Owner)
+	})
+}
+
 // Matches reports whether group selects repo. A group that does not exist
 // matches nothing.
 func (r *Resolution) Matches(group string, repo Repo) bool {
@@ -476,6 +531,7 @@ func leafSelector(name string, group Group, source, authenticatedUser string) (S
 		SkipArchived: group.SkipArchived,
 		SkipForks:    group.SkipForks,
 		Visibility:   group.Visibility,
+		Topics:       group.Topics,
 	}
 
 	switch source {
@@ -563,13 +619,20 @@ func checkGroupSource(name string, group Group) ([]string, error) {
 
 // filterKeys are the group keys that narrow the repositories a source lists,
 // in the order the reference table lists them.
-var filterKeys = []string{"include", "exclude", "skip_archived", "skip_forks", "visibility"}
+var filterKeys = []string{"include", "exclude", "skip_archived", "skip_forks", "visibility", "topics"}
 
 // checkGroupFilters rejects a filter written on a repos group. A repos entry
 // names a repository outright and is never filtered out from under you, so a
 // filter there could only ever do nothing — and a key that silently does
 // nothing is one the file's author believes is doing something.
 func checkGroupFilters(name string, group Group, source string) error {
+	for _, topic := range group.Topics {
+		if !topicPattern.MatchString(topic) {
+			return fmt.Errorf("%w: group %q: %q — a topic is lowercase letters, digits, and hyphens, starting with a letter or digit, at most 50 characters",
+				labelsync.ErrInvalidTopic, name, topic)
+		}
+	}
+
 	if source != sourceRepos {
 		return nil
 	}

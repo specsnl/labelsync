@@ -204,6 +204,16 @@ func requestedGroups(resolution *config.Resolution, wanted []string) ([]string, 
 // reader asking why a group selects something wants to be pointed at the line
 // they wrote.
 func sourceOf(group config.Group) string {
+	source := sourceName(group)
+
+	if len(group.Topics) > 0 {
+		source += " · topics: " + strings.Join(group.Topics, ", ")
+	}
+
+	return source
+}
+
+func sourceName(group config.Group) string {
 	switch {
 	case group.Org != "":
 		return "org: " + group.Org

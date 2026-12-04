@@ -80,6 +80,12 @@ var (
 	// and never filtered.
 	ErrInvalidGroupFilter = errors.New("invalid group filter")
 
+	// ErrInvalidTopic is returned when a group filters on a topic GitHub could
+	// not hold: anything but lowercase letters, digits, and hyphens, starting
+	// with a letter or digit, at most 50 characters. No repository could carry
+	// such a topic, so the group would select nothing.
+	ErrInvalidTopic = errors.New("invalid topic")
+
 	// ErrCyclicGroup is returned when include_groups forms a cycle, so the group
 	// cannot be resolved to a repository set.
 	ErrCyclicGroup = errors.New("cyclic group composition")
@@ -158,6 +164,8 @@ func KindOf(err error) string {
 		return "ambiguous_group_source"
 	case errors.Is(err, ErrInvalidGroupFilter):
 		return "invalid_group_filter"
+	case errors.Is(err, ErrInvalidTopic):
+		return "invalid_topic"
 	case errors.Is(err, ErrCyclicGroup):
 		return "cyclic_group"
 	case errors.Is(err, ErrInvalidRepoRef):

@@ -2,6 +2,7 @@ package config_test
 
 import (
 	"errors"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -43,7 +44,7 @@ func TestParseRepoRef(t *testing.T) {
 				t.Fatalf("ParseRepoRef(%q) returned an unexpected error: %v", test.raw, err)
 			}
 
-			if got != test.want {
+			if !reflect.DeepEqual(got, test.want) {
 				t.Errorf("ParseRepoRef(%q) = %v, want %v", test.raw, got, test.want)
 			}
 		})
@@ -138,7 +139,7 @@ func TestResolve_Sources(t *testing.T) {
 				t.Errorf("owner = %q, want %q", got.Owner, test.owner)
 			}
 
-			if !slices.Equal(got.Repos, test.repos) {
+			if !reflect.DeepEqual(got.Repos, test.repos) {
 				t.Errorf("repos = %v, want %v", got.Repos, test.repos)
 			}
 		})
@@ -213,6 +214,132 @@ func TestResolve_FiltersOnRepos(t *testing.T) {
 
 			if test.want != "" && err.Error() != test.want {
 				t.Errorf("error =\n  %s\nwant\n  %s", err, test.want)
+			}
+		})
+	}
+}
+
+func TestResolve_Topics(t *testing.T) {
+	tests := []struct {
+		name   string
+		yaml   string
+		topics []string
+		err    error
+		want   string
+	}{
+		{
+			name:   "lowercased, trimmed, and deduplicated in file order",
+			yaml:   "groups:\n  a:\n    org: specsnl\n    topics: [\" PHP \", docker, php, Docker]\n",
+			topics: []string{"php", "docker"},
+		},
+		{
+			name: "a topic with a space",
+			yaml: "groups:\n  a:\n    org: specsnl\n    topics: [\"docker image\"]\n",
+			err:  labelsync.ErrInvalidTopic,
+			want: `invalid topic: group "a": "docker image" — a topic is lowercase letters, digits, and hyphens, starting with a letter or digit, at most 50 characters`,
+		},
+		{
+			name: "a topic starting with a hyphen",
+			yaml: "groups:\n  a:\n    org: specsnl\n    topics: [-docker]\n",
+			err:  labelsync.ErrInvalidTopic,
+		},
+		{
+			name: "an empty topic",
+			yaml: "groups:\n  a:\n    org: specsnl\n    topics: [\"\"]\n",
+			err:  labelsync.ErrInvalidTopic,
+		},
+		{
+			name: "a topic longer than 50 characters",
+			yaml: "groups:\n  a:\n    org: specsnl\n    topics: [" + strings.Repeat("a", 51) + "]\n",
+			err:  labelsync.ErrInvalidTopic,
+		},
+		{
+			name:   "a topic of exactly 50 characters",
+			yaml:   "groups:\n  a:\n    org: specsnl\n    topics: [" + strings.Repeat("a", 50) + "]\n",
+			topics: []string{strings.Repeat("a", 50)},
+		},
+		{
+			name: "topics on a repos group",
+			yaml: "groups:\n  a:\n    repos: [specsnl/api]\n    topics: [docker]\n",
+			err:  labelsync.ErrInvalidGroupFilter,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			res, err := resolve(t, test.yaml, "")
+
+			if test.err != nil {
+				assertSentinel(t, err, test.err)
+
+				if test.want != "" && err.Error() != test.want {
+					t.Errorf("error =\n  %s\nwant\n  %s", err, test.want)
+				}
+
+				return
+			}
+
+			if err != nil {
+				t.Fatalf("Resolve returned an unexpected error: %v", err)
+			}
+
+			if got := res.SelectorsFor("a")[0].Topics; !slices.Equal(got, test.topics) {
+				t.Errorf("topics = %q, want %q", got, test.topics)
+			}
+		})
+	}
+}
+
+// NeedsLookup is the question a --repo target is asked before it is judged:
+// does some selector for its owner filter on what only GitHub knows?
+func TestResolution_NeedsLookup(t *testing.T) {
+	tests := []struct {
+		name string
+		yaml string
+		repo config.Repo
+		want bool
+	}{
+		{
+			name: "an org group with the default filters",
+			yaml: "groups:\n  a:\n    org: specsnl\n",
+			repo: config.Repo{Owner: "specsnl", Name: "x"},
+			want: true,
+		},
+		{
+			name: "an org group filtering on nothing but names",
+			yaml: "groups:\n  a:\n    org: specsnl\n    skip_archived: false\n    skip_forks: false\n    exclude: [x]\n",
+			repo: config.Repo{Owner: "specsnl", Name: "x"},
+			want: false,
+		},
+		{
+			name: "an org group filtering on topics alone",
+			yaml: "groups:\n  a:\n    org: specsnl\n    skip_archived: false\n    skip_forks: false\n    topics: [docker]\n",
+			repo: config.Repo{Owner: "SpecsNL", Name: "x"},
+			want: true,
+		},
+		{
+			name: "an org group for another owner",
+			yaml: "groups:\n  a:\n    org: specsnl\n    topics: [docker]\n",
+			repo: config.Repo{Owner: "acme", Name: "x"},
+			want: false,
+		},
+		{
+			name: "a repos group never needs one",
+			yaml: "groups:\n  a:\n    repos: [specsnl/x]\n",
+			repo: config.Repo{Owner: "specsnl", Name: "x"},
+			want: false,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			res, err := resolve(t, test.yaml, "")
+			if err != nil {
+				t.Fatalf("Resolve returned an unexpected error: %v", err)
+			}
+
+			if got := res.NeedsLookup(test.repo); got != test.want {
+				t.Errorf("NeedsLookup(%s) = %t, want %t", test.repo, got, test.want)
 			}
 		})
 	}
@@ -544,6 +671,42 @@ func TestSelector_Filters(t *testing.T) {
 			repo: config.Repo{Owner: "specsnl", Name: "other"},
 			want: false,
 		},
+		{
+			name: "topics: a repository carrying every topic",
+			yaml: "groups:\n  a:\n    org: specsnl\n    topics: [docker, php]\n",
+			repo: config.Repo{Owner: "specsnl", Name: "php-8.4", Topics: []string{"php", "docker", "image"}},
+			want: true,
+		},
+		{
+			name: "topics: one topic missing is not enough",
+			yaml: "groups:\n  a:\n    org: specsnl\n    topics: [docker, php]\n",
+			repo: config.Repo{Owner: "specsnl", Name: "node-22", Topics: []string{"docker", "node"}},
+			want: false,
+		},
+		{
+			name: "topics: a repository with no topics",
+			yaml: "groups:\n  a:\n    org: specsnl\n    topics: [docker]\n",
+			repo: config.Repo{Owner: "specsnl", Name: "labelsync"},
+			want: false,
+		},
+		{
+			name: "topics: the file's case does not matter",
+			yaml: "groups:\n  a:\n    org: specsnl\n    topics: [Docker]\n",
+			repo: config.Repo{Owner: "specsnl", Name: "php-8.4", Topics: []string{"docker"}},
+			want: true,
+		},
+		{
+			name: "topics: an empty list is no filter",
+			yaml: "groups:\n  a:\n    org: specsnl\n    topics: []\n",
+			repo: config.Repo{Owner: "specsnl", Name: "labelsync"},
+			want: true,
+		},
+		{
+			name: "topics on a user group",
+			yaml: "groups:\n  a:\n    user: someone\n    topics: [dotfiles]\n",
+			repo: config.Repo{Owner: "someone", Name: "dots", Topics: []string{"dotfiles"}},
+			want: true,
+		},
 	}
 
 	for _, test := range tests {
@@ -614,6 +777,12 @@ func TestSelector_RejectExplainsEveryFilter(t *testing.T) {
 			yaml: "groups:\n  a:\n    org: specsnl\n    exclude: [\"*-archive\"]\n",
 			repo: config.Repo{Owner: "specsnl", Name: "old-archive"},
 			want: "exclude",
+		},
+		{
+			name: "a topic missing",
+			yaml: "groups:\n  a:\n    org: specsnl\n    topics: [docker, php]\n",
+			repo: config.Repo{Owner: "specsnl", Name: "node-22", Topics: []string{"docker"}},
+			want: "missing topic: php",
 		},
 	}
 
