@@ -186,13 +186,16 @@ sources in a single group is an error — it makes filter semantics ambiguous.
 | `user`           | string   | source     | Enumerate repositories owned by a user                                                                    |
 | `repos`          | []string | source     | Explicit `owner/repo` list                                                                                |
 | `include_groups` | []string | source     | Union of other groups (composition). Cycles are an error                                                  |
-| `include`        | []string | org/user   | Glob allowlist on repo name. Empty = all                                                                  |
-| `exclude`        | []string | org/user   | Glob denylist on repo name, applied after `include`                                                       |
-| `skip_archived`  | bool     | org/user   | Default `true`. Archived repos reject writes with `403`, so filtering is strictly better than discovering |
-| `skip_forks`     | bool     | org/user   | Default `true`                                                                                            |
-| `visibility`     | string   | org/user   | `all` \| `public` \| `private`. Default `all`                                                             |
-| `topics`         | []string | org/user   | GitHub topics a repo must carry, every one of them (AND). Answered from the listing, no extra request     |
-| `exclude_topics` | []string | org/user   | GitHub topics a repo must not carry — any one of them drops it. Answered from the listing                 |
+| `include`        | []string | filter     | Glob allowlist on repo name. Empty = all                                                                  |
+| `exclude`        | []string | filter     | Glob denylist on repo name, applied after `include`                                                       |
+| `skip_archived`  | bool     | filter     | Default `true`. Archived repos reject writes with `403`, so filtering is strictly better than discovering |
+| `skip_forks`     | bool     | filter     | Default `true`                                                                                            |
+| `visibility`     | string   | filter     | `all` \| `public` \| `private`. Default `all`                                                             |
+| `topics`         | []string | filter     | GitHub topics a repo must carry, every one of them (AND). Answered from the listing, no extra request     |
+| `exclude_topics` | []string | filter     | GitHub topics a repo must not carry — any one of them drops it. Answered from the listing                 |
+
+A *filter* applies to `org`, `user`, and `include_groups` groups — on a composite it narrows every
+group included — and never to a `repos` group, which names its repositories outright.
 
 Globs use `github.com/danwakefield/fnmatch` — the same matcher specs-cli uses for
 `.specsverbatim`, for consistency. Patterns match the **repo name only**, not `owner/repo`.

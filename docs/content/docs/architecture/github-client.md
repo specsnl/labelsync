@@ -91,7 +91,12 @@ repos, err := client.Enumerate(ctx, resolution.Selectors(), concurrency)     // 
 func Union(selections []Selection) []config.Repo
 ```
 
-`Select` is the primitive and `Enumerate` is `Union(Select(...))`. A run only ever wants the union;
+`Select` is the primitive and `Enumerate` is `Union(Select(...))`. `Select` is handed **leaf**
+selectors — `Resolution.Selectors()` or `Resolution.Leaves(...)` — and `Narrow(selections,
+selectors)` then answers any selector a composed group narrowed by judging its leaf's listing
+again: what the copy rejects moves to `Rejected` with the copy's reason. One listing per leaf
+answers every group that reaches it, which is why `sync` and `groups` both enumerate leaves and
+narrow afterwards. A run only ever wants the union;
 `labelsync groups` wants the per-selector answer, and having the two share one walk is what stops
 the command that explains enumeration from enumerating differently to the command that uses it.
 
