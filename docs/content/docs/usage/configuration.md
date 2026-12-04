@@ -164,7 +164,9 @@ error, and so is setting none.
 - `include` and `exclude` are globs over the **repository name only**, never `owner/repo`, and
   match case-insensitively — GitHub's names do too. `exclude` runs after `include`.
 - The five filter fields apply to `org` and `user` groups. A `repos` entry names a repository
-  outright and is never filtered out from under you.
+  outright and is never filtered out from under you, so a `repos` group that sets any filter is an
+  error — even one written as its default, like `skip_archived: true`. List only the repositories
+  you want instead.
 - `include_groups` is a union, and it may nest. Two groups including each other is an error, and
   the message prints the whole chain — `a -> b -> c -> a`.
 - `user` sees private repositories **only for the account the token belongs to**. Asking for
@@ -254,23 +256,24 @@ anyway; checking locally is what turns a `422` halfway through a run into a mess
 to fix. The first is labelsync's own: a key it does not know is an error rather than something to
 skip, because a misspelt filter would quietly widen a group.
 
-| The file says                                        | Why it is rejected                                                                                                                       |
-|------------------------------------------------------|------------------------------------------------------------------------------------------------------------------------------------------|
-| `topic: docker`, `skip_archive: true`                | A key labelsync does not know, at any level — a misspelt key would otherwise be ignored. The message suggests the key you probably meant |
-| No `version`, or a `version` other than `1`          | The schema version has to be named, not guessed                                                                                          |
-| No labels                                            | There is nothing to reconcile                                                                                                            |
-| `bug` and `Bug`                                      | GitHub cannot hold both — names are case-insensitively unique                                                                            |
-| Two labels with the same colour                      | Colours are unique across the whole file, not per repository                                                                             |
-| `color: abc`, `color: "#gggggg"`                     | A colour is 6 hex digits, with or without a leading `#`                                                                                  |
-| A name longer than **50 characters**                 | GitHub's own bound                                                                                                                       |
-| A description longer than **100 characters**         | GitHub's own bound                                                                                                                       |
-| `name: "🐛"`                                         | A name may contain emoji, but never be only emoji — `🐛 bug` is fine                                                                     |
-| A `groups:` entry naming a group that is not defined | Almost always a typo                                                                                                                     |
-| A group setting both `org:` and `repos:`, or neither | A group has exactly one source                                                                                                           |
-| `include_groups` that comes back round to itself     | The group cannot be resolved to a set of repositories                                                                                    |
-| `repos: [labelsync]`, `repos: ["specs nl/x"]`        | Repositories are written `owner/repo`, in GitHub's own characters                                                                        |
-| A rename `to:` a name no label declares              | The rename would land on nothing                                                                                                         |
-| A rename whose `from:` is a label the file declares  | Including a case-only rename such as `bug` → `Bug`, which is unnecessary — casing is converged anyway                                    |
+| The file says                                                       | Why it is rejected                                                                                                                       |
+|---------------------------------------------------------------------|------------------------------------------------------------------------------------------------------------------------------------------|
+| `topic: docker`, `skip_archive: true`                               | A key labelsync does not know, at any level — a misspelt key would otherwise be ignored. The message suggests the key you probably meant |
+| No `version`, or a `version` other than `1`                         | The schema version has to be named, not guessed                                                                                          |
+| No labels                                                           | There is nothing to reconcile                                                                                                            |
+| `bug` and `Bug`                                                     | GitHub cannot hold both — names are case-insensitively unique                                                                            |
+| Two labels with the same colour                                     | Colours are unique across the whole file, not per repository                                                                             |
+| `color: abc`, `color: "#gggggg"`                                    | A colour is 6 hex digits, with or without a leading `#`                                                                                  |
+| A name longer than **50 characters**                                | GitHub's own bound                                                                                                                       |
+| A description longer than **100 characters**                        | GitHub's own bound                                                                                                                       |
+| `name: "🐛"`                                                        | A name may contain emoji, but never be only emoji — `🐛 bug` is fine                                                                     |
+| A `groups:` entry naming a group that is not defined                | Almost always a typo                                                                                                                     |
+| A group setting both `org:` and `repos:`, or neither                | A group has exactly one source                                                                                                           |
+| `repos:` together with `exclude:`, `skip_forks:`, or another filter | A named repository is never filtered, so the filter would do nothing                                                                     |
+| `include_groups` that comes back round to itself                    | The group cannot be resolved to a set of repositories                                                                                    |
+| `repos: [labelsync]`, `repos: ["specs nl/x"]`                       | Repositories are written `owner/repo`, in GitHub's own characters                                                                        |
+| A rename `to:` a name no label declares                             | The rename would land on nothing                                                                                                         |
+| A rename whose `from:` is a label the file declares                 | Including a case-only rename such as `bug` → `Bug`, which is unnecessary — casing is converged anyway                                    |
 
 `labelsync init` writes a file that satisfies every one of these, which is the quickest way to see
 what a valid one looks like. The scaffold goes through the same rules as part of the test suite, so

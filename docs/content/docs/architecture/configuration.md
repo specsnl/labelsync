@@ -173,6 +173,7 @@ before a single request is sent.
 | Label name is not emoji only                               | `ErrInvalidLabelName`         | `validate.go`             |
 | Every group a label or `defaults.groups` names exists      | `ErrUnknownGroup`             | `validate.go`             |
 | Every group has exactly one source                         | `ErrAmbiguousGroupSource`     | `resolve.go`              |
+| A `repos` group writes no filter key                       | `ErrInvalidGroupFilter`       | `resolve.go`              |
 | Every group `include_groups` names exists                  | `ErrUnknownGroup`             | `resolve.go`              |
 | `include_groups` has no cycle                              | `ErrCyclicGroup`              | `resolve.go`              |
 | `repos` entries are `owner/repo`                           | `ErrInvalidRepoRef`           | `resolve.go`              |
@@ -186,8 +187,8 @@ same one.
 
 ### The group rules live in `resolve.go`, and `Validate` reaches them through it
 
-Four of the rules above are about the group graph, and `Validate` does not implement any of them:
-`validateGroups` calls `Resolve("")` and returns its error. Resolution has to establish all four
+Five of the rules above are about the group graph, and `Validate` does not implement any of them:
+`validateGroups` calls `Resolve("")` and returns its error. Resolution has to establish all five
 before it can produce a single selector — a group with two sources has no one source to resolve, a
 cycle cannot be flattened, a `repos` entry has to parse before it can be matched — so a copy in
 `validate.go` would be a second implementation of a rule that already exists.
@@ -196,10 +197,10 @@ It *was* a second implementation, and the two drifted: one printed a cycle as `a
 other as `a -> b -> a`, and since `Validate` runs first, the message the docs promised was one no
 user ever saw. `ParseRepoRef` is the single judge of a reference for the same reason — a `repos:`
 entry in the file and a `--repo` on the command line are then held to one rule rather than to two
-that agree until they don't. The messages a user sees for these four are pinned by a test that says
+that agree until they don't. The messages a user sees for these five are pinned by a test that says
 so.
 
-The login passed to `Resolve` is empty, because none of the four rules depends on who the token
+The login passed to `Resolve` is empty, because none of the five rules depends on who the token
 belongs to — it only picks which of the two `user` endpoints a selector will use, and the
 resolution `Validate` builds is discarded. The caller that wants selectors resolves again once the
 authenticated login is known, which also means the `visibility: private` warning is raised by the
@@ -399,6 +400,13 @@ include or exclude it depending on how the API happened to spell it.
 Filters — the globs, `skip_archived`, `skip_forks`, `visibility` — apply to `org` and `user`
 selectors only. A `repos` entry names a repository outright and carries none of them: a filter that
 silently dropped a repository the config asked for by name is a surprise, not a safety net.
+
+A filter *written* on a `repos` group is therefore `ErrInvalidGroupFilter` (`checkGroupFilters`,
+next to `checkGroupSource`), rather than a key that is accepted and then does nothing. Only keys
+the file wrote count: `skip_archived` and `skip_forks` default to `true` on every group, so the
+check cannot look at the decoded values. `Group.UnmarshalYAML` records the keys the mapping set —
+including those merged in through `<<` — and the check asks that record. The schema carries the
+same rule as an `if`/`then`, and a test holds its list to `filterKeys`.
 
 ### The `user` split
 

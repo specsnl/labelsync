@@ -954,6 +954,7 @@ The kind strings are a public contract. They may be added to, never renamed.
 | `ErrDescriptionTooLong`       | `description_too_long`       |
 | `ErrUnknownGroup`             | `unknown_group`              |
 | `ErrAmbiguousGroupSource`     | `ambiguous_group_source`     |
+| `ErrInvalidGroupFilter`       | `invalid_group_filter`       |
 | `ErrCyclicGroup`              | `cyclic_group`               |
 | `ErrInvalidRepoRef`           | `invalid_repo_ref`           |
 | `ErrInvalidRename`            | `invalid_rename`             |

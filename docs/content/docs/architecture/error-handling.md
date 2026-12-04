@@ -41,6 +41,7 @@ The kind strings are a **public contract**. They may be added to, never renamed.
 | `ErrDescriptionTooLong`       | `description_too_long`       | A description exceeds 100 code points                                          |
 | `ErrUnknownGroup`             | `unknown_group`              | A label, or `defaults.groups`, references an undefined group                   |
 | `ErrAmbiguousGroupSource`     | `ambiguous_group_source`     | A group sets more than one of `org`, `user`, `repos`, `include_groups`         |
+| `ErrInvalidGroupFilter`       | `invalid_group_filter`       | A `repos` group sets a filter, which a named repository never takes            |
 | `ErrCyclicGroup`              | `cyclic_group`               | `include_groups` forms a cycle                                                 |
 | `ErrInvalidRepoRef`           | `invalid_repo_ref`           | A repository reference is not in `owner/repo` form                             |
 | `ErrInvalidRename`            | `invalid_rename`             | A rename is malformed, chained, or targets a name no label declares            |
