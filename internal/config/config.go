@@ -83,6 +83,10 @@ type Group struct {
 	// GitHub stores a topic in.
 	Topics []string `yaml:"topics,omitempty"`
 
+	// ExcludeTopics drops a repository carrying any one of them, after Topics
+	// has had its say. Normalised the same way.
+	ExcludeTopics []string `yaml:"exclude_topics,omitempty"`
+
 	// written is the set of keys the file itself set on this group. The
 	// defaults make an omitted filter and a written one look the same once
 	// decoded, and a filter is only an error where the file wrote it.
@@ -368,6 +372,7 @@ func (c *Config) normalize() {
 
 	for name, group := range c.Groups {
 		group.Topics = normalizeTopics(group.Topics)
+		group.ExcludeTopics = normalizeTopics(group.ExcludeTopics)
 		c.Groups[name] = group
 	}
 

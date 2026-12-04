@@ -22,8 +22,8 @@ version: 1
 # ── Repository selectors ──────────────────────────────────────────────
 #
 # A group has exactly one source: org, user, repos, or include_groups.
-# include, exclude, skip_archived, skip_forks, visibility, and topics apply to
-# the org and user sources only — a repos entry names a repository outright and is
+# include, exclude, skip_archived, skip_forks, visibility, topics, and
+# exclude_topics apply to the org and user sources only — a repos entry names a repository outright and is
 # never filtered out from under you, so a repos group cannot set them.
 groups:
   everything:

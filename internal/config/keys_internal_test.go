@@ -154,7 +154,7 @@ func TestYAMLFields(t *testing.T) {
 		{reflect.TypeFor[Config](), []string{"defaults", "groups", "labels", "renames", "version"}},
 		{reflect.TypeFor[Defaults](), []string{"groups"}},
 		{reflect.TypeFor[Group](), []string{
-			"exclude", "include", "include_groups", "org", "repos",
+			"exclude", "exclude_topics", "include", "include_groups", "org", "repos",
 			"skip_archived", "skip_forks", "topics", "user", "visibility",
 		}},
 		{reflect.TypeFor[Label](), []string{"color", "description", "groups", "name"}},

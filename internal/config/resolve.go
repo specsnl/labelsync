@@ -137,8 +137,10 @@ type Selector struct {
 	SkipForks    bool
 	Visibility   Visibility
 
-	// Topics must all be on a repository for it to be selected.
-	Topics []string
+	// Topics must all be on a repository for it to be selected, and none of
+	// ExcludeTopics may be.
+	Topics        []string
+	ExcludeTopics []string
 
 	// AuthenticatedUser records which of the two user endpoints enumeration has
 	// to call. GET /user/repos?affiliation=owner sees private repositories but
@@ -159,6 +161,7 @@ const (
 	rejectedNotInclude = "matched by no include glob"
 	rejectedExclude    = "matched by an exclude glob"
 	rejectedTopic      = "missing topic: "
+	rejectedExclTopic  = "excluded topic: "
 )
 
 // Matches reports whether repo belongs to this selector. It answers the same
@@ -215,14 +218,33 @@ func (s Selector) Reject(repo Repo) string {
 		return rejectedTopic + missing
 	}
 
+	if excluded := firstCarried(repo, s.ExcludeTopics); excluded != "" {
+		return rejectedExclTopic + excluded
+	}
+
 	return ""
+}
+
+// firstCarried returns the first of topics the repository carries, or "".
+func firstCarried(repo Repo, topics []string) string {
+	for _, topic := range topics {
+		if carries(repo, topic) {
+			return topic
+		}
+	}
+
+	return ""
+}
+
+func carries(repo Repo, topic string) bool {
+	return slices.ContainsFunc(repo.Topics, func(have string) bool { return strings.EqualFold(have, topic) })
 }
 
 // missingTopic returns the first of the selector's topics the repository does
 // not carry, or "" when it carries them all.
 func (s Selector) missingTopic(repo Repo) string {
 	for _, topic := range s.Topics {
-		if !slices.ContainsFunc(repo.Topics, func(have string) bool { return strings.EqualFold(have, topic) }) {
+		if !carries(repo, topic) {
 			return topic
 		}
 	}
@@ -239,7 +261,8 @@ func (s Selector) NeedsMetadata() bool {
 		return false
 	}
 
-	return s.SkipArchived || s.SkipForks || s.Visibility != VisibilityAll || len(s.Topics) > 0
+	return s.SkipArchived || s.SkipForks || s.Visibility != VisibilityAll ||
+		len(s.Topics) > 0 || len(s.ExcludeTopics) > 0
 }
 
 // matches reports whether repo has the visibility this value asks for. An
@@ -531,7 +554,8 @@ func leafSelector(name string, group Group, source, authenticatedUser string) (S
 		SkipArchived: group.SkipArchived,
 		SkipForks:    group.SkipForks,
 		Visibility:   group.Visibility,
-		Topics:       group.Topics,
+		Topics:        group.Topics,
+		ExcludeTopics: group.ExcludeTopics,
 	}
 
 	switch source {
@@ -619,17 +643,24 @@ func checkGroupSource(name string, group Group) ([]string, error) {
 
 // filterKeys are the group keys that narrow the repositories a source lists,
 // in the order the reference table lists them.
-var filterKeys = []string{"include", "exclude", "skip_archived", "skip_forks", "visibility", "topics"}
+var filterKeys = []string{"include", "exclude", "skip_archived", "skip_forks", "visibility", "topics", "exclude_topics"}
 
 // checkGroupFilters rejects a filter written on a repos group. A repos entry
 // names a repository outright and is never filtered out from under you, so a
 // filter there could only ever do nothing — and a key that silently does
 // nothing is one the file's author believes is doing something.
 func checkGroupFilters(name string, group Group, source string) error {
-	for _, topic := range group.Topics {
+	for _, topic := range slices.Concat(group.Topics, group.ExcludeTopics) {
 		if !topicPattern.MatchString(topic) {
 			return fmt.Errorf("%w: group %q: %q — a topic is lowercase letters, digits, and hyphens, starting with a letter or digit, at most 50 characters",
 				labelsync.ErrInvalidTopic, name, topic)
+		}
+	}
+
+	for _, topic := range group.Topics {
+		if slices.Contains(group.ExcludeTopics, topic) {
+			return fmt.Errorf("%w: group %q both requires and excludes the topic %q, so it can never select anything",
+				labelsync.ErrInvalidGroupFilter, name, topic)
 		}
 	}
 

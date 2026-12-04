@@ -263,6 +263,22 @@ func TestResolve_Topics(t *testing.T) {
 			yaml: "groups:\n  a:\n    repos: [specsnl/api]\n    topics: [docker]\n",
 			err:  labelsync.ErrInvalidGroupFilter,
 		},
+		{
+			name: "exclude_topics on a repos group",
+			yaml: "groups:\n  a:\n    repos: [specsnl/api]\n    exclude_topics: [docker]\n",
+			err:  labelsync.ErrInvalidGroupFilter,
+		},
+		{
+			name: "an invalid excluded topic",
+			yaml: "groups:\n  a:\n    org: specsnl\n    exclude_topics: [\"no spaces\"]\n",
+			err:  labelsync.ErrInvalidTopic,
+		},
+		{
+			name: "a topic both required and excluded, in different cases",
+			yaml: "groups:\n  a:\n    org: specsnl\n    topics: [docker]\n    exclude_topics: [Docker]\n",
+			err:  labelsync.ErrInvalidGroupFilter,
+			want: `invalid group filter: group "a" both requires and excludes the topic "docker", so it can never select anything`,
+		},
 	}
 
 	for _, test := range tests {
@@ -315,6 +331,12 @@ func TestResolution_NeedsLookup(t *testing.T) {
 			name: "an org group filtering on topics alone",
 			yaml: "groups:\n  a:\n    org: specsnl\n    skip_archived: false\n    skip_forks: false\n    topics: [docker]\n",
 			repo: config.Repo{Owner: "SpecsNL", Name: "x"},
+			want: true,
+		},
+		{
+			name: "an org group filtering on exclude_topics alone",
+			yaml: "groups:\n  a:\n    org: specsnl\n    skip_archived: false\n    skip_forks: false\n    exclude_topics: [legacy]\n",
+			repo: config.Repo{Owner: "specsnl", Name: "x"},
 			want: true,
 		},
 		{
@@ -702,6 +724,24 @@ func TestSelector_Filters(t *testing.T) {
 			want: true,
 		},
 		{
+			name: "exclude_topics: a repository carrying one of them",
+			yaml: "groups:\n  a:\n    org: specsnl\n    topics: [docker]\n    exclude_topics: [deprecated, legacy]\n",
+			repo: config.Repo{Owner: "specsnl", Name: "php-5.6", Topics: []string{"docker", "legacy"}},
+			want: false,
+		},
+		{
+			name: "exclude_topics: a repository carrying none of them",
+			yaml: "groups:\n  a:\n    org: specsnl\n    topics: [docker]\n    exclude_topics: [deprecated, legacy]\n",
+			repo: config.Repo{Owner: "specsnl", Name: "php-8.4", Topics: []string{"docker", "php"}},
+			want: true,
+		},
+		{
+			name: "exclude_topics alone, without topics",
+			yaml: "groups:\n  a:\n    org: specsnl\n    exclude_topics: [Deprecated]\n",
+			repo: config.Repo{Owner: "specsnl", Name: "old", Topics: []string{"deprecated"}},
+			want: false,
+		},
+		{
 			name: "topics on a user group",
 			yaml: "groups:\n  a:\n    user: someone\n    topics: [dotfiles]\n",
 			repo: config.Repo{Owner: "someone", Name: "dots", Topics: []string{"dotfiles"}},
@@ -777,6 +817,12 @@ func TestSelector_RejectExplainsEveryFilter(t *testing.T) {
 			yaml: "groups:\n  a:\n    org: specsnl\n    exclude: [\"*-archive\"]\n",
 			repo: config.Repo{Owner: "specsnl", Name: "old-archive"},
 			want: "exclude",
+		},
+		{
+			name: "an excluded topic carried",
+			yaml: "groups:\n  a:\n    org: specsnl\n    exclude_topics: [legacy, deprecated]\n",
+			repo: config.Repo{Owner: "specsnl", Name: "old", Topics: []string{"deprecated"}},
+			want: "excluded topic: deprecated",
 		},
 		{
 			name: "a topic missing",

@@ -104,7 +104,8 @@
           "skip_archived": false,
           "skip_forks": false,
           "visibility": false,
-          "topics": false
+          "topics": false,
+          "exclude_topics": false
         }
       },
       "properties": {
@@ -155,6 +156,14 @@
         },
         "topics": {
           "description": "Filter (org and user): keep only repositories that carry every one of these GitHub topics. For any of several topics, combine groups with include_groups.",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^\\s*[A-Za-z0-9][A-Za-z0-9-]{0,49}\\s*$"
+          }
+        },
+        "exclude_topics": {
+          "description": "Filter (org and user): drop repositories that carry any one of these GitHub topics.",
           "type": "array",
           "items": {
             "type": "string",
