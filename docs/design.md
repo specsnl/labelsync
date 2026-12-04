@@ -191,6 +191,7 @@ sources in a single group is an error — it makes filter semantics ambiguous.
 | `skip_archived`  | bool     | org/user   | Default `true`. Archived repos reject writes with `403`, so filtering is strictly better than discovering |
 | `skip_forks`     | bool     | org/user   | Default `true`                                                                                            |
 | `visibility`     | string   | org/user   | `all` \| `public` \| `private`. Default `all`                                                             |
+| `topics`         | []string | org/user   | GitHub topics a repo must carry, every one of them (AND). Answered from the listing, no extra request     |
 
 Globs use `github.com/danwakefield/fnmatch` — the same matcher specs-cli uses for
 `.specsverbatim`, for consistency. Patterns match the **repo name only**, not `owner/repo`.
@@ -955,6 +956,7 @@ The kind strings are a public contract. They may be added to, never renamed.
 | `ErrUnknownGroup`             | `unknown_group`              |
 | `ErrAmbiguousGroupSource`     | `ambiguous_group_source`     |
 | `ErrInvalidGroupFilter`       | `invalid_group_filter`       |
+| `ErrInvalidTopic`             | `invalid_topic`              |
 | `ErrCyclicGroup`              | `cyclic_group`               |
 | `ErrInvalidRepoRef`           | `invalid_repo_ref`           |
 | `ErrInvalidRename`            | `invalid_rename`             |

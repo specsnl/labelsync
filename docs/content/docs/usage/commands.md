@@ -385,6 +385,12 @@ at all — said out loud on stderr rather than silently. Bypassing that too woul
 one way to touch a repository the config does not cover, which is the safety property the whole
 tool rests on.
 
+It is judged exactly as enumeration would judge it. When an `org` or `user` group for its owner
+filters on something only GitHub knows — archived, fork, visibility, or `topics` — the run reads the
+repository once first, so an archived repository is still skipped and a `topics` group still only
+selects the repositories carrying its topics. A repository that cannot be read is reported like any
+other inaccessible one.
+
 Run [`export`](#labelsync-export) before the first sync against repositories that already have
 labels. Descriptions are authoritative, so a label whose description your config does not carry has
 its description cleared.

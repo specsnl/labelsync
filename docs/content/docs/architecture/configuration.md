@@ -106,15 +106,16 @@ valid and an `anyOf` turns a misspelt key into "not valid under any of the given
 `Parse` normalises before it returns, so no later stage has to ask whether a colour still has its
 `#` or whether a label's groups have been filled in.
 
-| Input                           | Normalised to                                         |
-|---------------------------------|-------------------------------------------------------|
-| `color: "#D73A4A"`              | `d73a4a` — one leading `#` stripped, then lowercased  |
-| `name: "  type: bug  "`         | `type: bug` — trimmed                                 |
-| `from` / `to` in a rename       | Trimmed, because they are matched against label names |
-| A label with no `groups`        | A copy of `defaults.groups`                           |
-| A group with no `skip_archived` | `true`                                                |
-| A group with no `skip_forks`    | `true`                                                |
-| A group with no `visibility`    | `all`                                                 |
+| Input                                     | Normalised to                                         |
+|-------------------------------------------|-------------------------------------------------------|
+| `color: "#D73A4A"`                        | `d73a4a` — one leading `#` stripped, then lowercased  |
+| `name: "  type: bug  "`                   | `type: bug` — trimmed                                 |
+| `from` / `to` in a rename                 | Trimmed, because they are matched against label names |
+| A label with no `groups`                  | A copy of `defaults.groups`                           |
+| A group with no `skip_archived`           | `true`                                                |
+| A group with no `skip_forks`              | `true`                                                |
+| A group with no `visibility`              | `all`                                                 |
+| `topics: [" Docker ", docker]` in a group | `[docker]` — trimmed, lowercased, and deduplicated    |
 
 Only **one** leading `#` is stripped: `##abc` normalises to `#abc`, which is invalid, which is the
 point. Normalisation tidies, it never repairs — a repaired colour would silently apply a colour
@@ -174,6 +175,7 @@ before a single request is sent.
 | Every group a label or `defaults.groups` names exists      | `ErrUnknownGroup`             | `validate.go`             |
 | Every group has exactly one source                         | `ErrAmbiguousGroupSource`     | `resolve.go`              |
 | A `repos` group writes no filter key                       | `ErrInvalidGroupFilter`       | `resolve.go`              |
+| Every topic is one GitHub could hold                       | `ErrInvalidTopic`             | `resolve.go`              |
 | Every group `include_groups` names exists                  | `ErrUnknownGroup`             | `resolve.go`              |
 | `include_groups` has no cycle                              | `ErrCyclicGroup`              | `resolve.go`              |
 | `repos` entries are `owner/repo`                           | `ErrInvalidRepoRef`           | `resolve.go`              |
@@ -187,8 +189,8 @@ same one.
 
 ### The group rules live in `resolve.go`, and `Validate` reaches them through it
 
-Five of the rules above are about the group graph, and `Validate` does not implement any of them:
-`validateGroups` calls `Resolve("")` and returns its error. Resolution has to establish all five
+Six of the rules above are about the group graph, and `Validate` does not implement any of them:
+`validateGroups` calls `Resolve("")` and returns its error. Resolution has to establish all six
 before it can produce a single selector — a group with two sources has no one source to resolve, a
 cycle cannot be flattened, a `repos` entry has to parse before it can be matched — so a copy in
 `validate.go` would be a second implementation of a rule that already exists.
@@ -197,10 +199,10 @@ It *was* a second implementation, and the two drifted: one printed a cycle as `a
 other as `a -> b -> a`, and since `Validate` runs first, the message the docs promised was one no
 user ever saw. `ParseRepoRef` is the single judge of a reference for the same reason — a `repos:`
 entry in the file and a `--repo` on the command line are then held to one rule rather than to two
-that agree until they don't. The messages a user sees for these five are pinned by a test that says
+that agree until they don't. The messages a user sees for these six are pinned by a test that says
 so.
 
-The login passed to `Resolve` is empty, because none of the five rules depends on who the token
+The login passed to `Resolve` is empty, because none of the six rules depends on who the token
 belongs to — it only picks which of the two `user` endpoints a selector will use, and the
 resolution `Validate` builds is discarded. The caller that wants selectors resolves again once the
 authenticated login is known, which also means the `visibility: private` warning is raised by the
@@ -330,8 +332,8 @@ an enumerator needs to *list* repositories — kind, owner, filters — and ever
 to decide whether a repository it was handed *belongs*. Enumeration itself lives in
 `internal/github`.
 
-`Repo` is a plain struct — owner, name, and the three facts the filters look at (`Archived`,
-`Fork`, `Private`), plus `HasIssues`, which no filter looks at. That is what lets the same rule
+`Repo` is a plain struct — owner, name, and the four facts the filters look at (`Archived`,
+`Fork`, `Private`, `Topics`), plus `HasIssues`, which no filter looks at. That is what lets the same rule
 judge a repository the API listed and a repository `--repo` named directly.
 
 `Matches` has a second form that answers with its reasoning:
@@ -349,8 +351,14 @@ branches on them.
 `HasIssues` is carried rather than acted on: repository-scoped label endpoints are ungated on it,
 so a repository with issues disabled syncs normally, and the value exists only so the diff can
 *note* it. Enumeration is the only place it enters the program. An explicit `repos:` entry is never
-enumerated, so its `Archived`, `Fork`, `Private` and `HasIssues` are all unknown — nothing may treat
-them as authoritative for one.
+enumerated, so its `Archived`, `Fork`, `Private`, `Topics` and `HasIssues` are all unknown — nothing
+may treat them as authoritative for one, and nothing does: a `repos` selector judges by name alone.
+
+A `sync --repo` target is the other repository nobody enumerated, and an `org` or `user` selector
+*does* judge it on those facts. `Resolution.NeedsLookup` says when that matters — some selector for
+the repository's owner filters on archived, fork, visibility, or topics (`Selector.NeedsMetadata`)
+— and the run then reads the repository once before judging it; see
+[GitHub client § The `--repo` exception]({{< ref "./github-client.md#the---repo-exception-lookuprepos" >}}).
 
 That is why `HasIssues` is a `*bool` while the filter flags are plain: `nil` is *not known*. A plain
 bool would make every repository the config names outright look like one with issues disabled, and
@@ -397,8 +405,17 @@ pass. Matching is case-insensitive (`FNM_CASEFOLD`), because GitHub's repository
 `owner/Repo` and `owner/repo` address the same repository, so a case-sensitive pattern would
 include or exclude it depending on how the API happened to spell it.
 
-Filters — the globs, `skip_archived`, `skip_forks`, `visibility` — apply to `org` and `user`
-selectors only. A `repos` entry names a repository outright and carries none of them: a filter that
+`topics` is a list, and a repository has to carry **every** topic in it: the filter narrows, as each
+of the others does. Any-of is composition — two groups, and a third with `include_groups` over both
+— rather than a second mode of the same key. Topics are lowercased, trimmed, and deduplicated during
+normalisation, because GitHub stores a topic only in lowercase; matching is case-insensitive anyway,
+so a topic the API returned in another case still counts. A topic outside GitHub's own rule
+(`^[a-z0-9][a-z0-9-]{0,49}$`) is `ErrInvalidTopic`: no repository could carry it, so the group would
+select nothing. The reason a repository was dropped names the first topic it lacks —
+`missing topic: php`.
+
+Filters — the globs, `skip_archived`, `skip_forks`, `visibility`, `topics` — apply to `org` and
+`user` selectors only. A `repos` entry names a repository outright and carries none of them: a filter that
 silently dropped a repository the config asked for by name is a surprise, not a safety net.
 
 A filter *written* on a `repos` group is therefore `ErrInvalidGroupFilter` (`checkGroupFilters`,
