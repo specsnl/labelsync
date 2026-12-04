@@ -192,6 +192,7 @@ sources in a single group is an error — it makes filter semantics ambiguous.
 | `skip_forks`     | bool     | org/user   | Default `true`                                                                                            |
 | `visibility`     | string   | org/user   | `all` \| `public` \| `private`. Default `all`                                                             |
 | `topics`         | []string | org/user   | GitHub topics a repo must carry, every one of them (AND). Answered from the listing, no extra request     |
+| `exclude_topics` | []string | org/user   | GitHub topics a repo must not carry — any one of them drops it. Answered from the listing                 |
 
 Globs use `github.com/danwakefield/fnmatch` — the same matcher specs-cli uses for
 `.specsverbatim`, for consistency. Patterns match the **repo name only**, not `owner/repo`.

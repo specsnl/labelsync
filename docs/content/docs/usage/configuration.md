@@ -161,6 +161,7 @@ error, and so is setting none.
 | `skip_forks`     | bool     | org/user   | Default `true`                                                                      |
 | `visibility`     | string   | org/user   | `all` \| `public` \| `private`. Default `all`                                       |
 | `topics`         | []string | org/user   | GitHub topics a repository must carry — **all** of them                             |
+| `exclude_topics` | []string | org/user   | Drops a repository carrying **any** of these topics                                 |
 
 - `include` and `exclude` are globs over the **repository name only**, never `owner/repo`, and
   match case-insensitively — GitHub's names do too. `exclude` runs after `include`.
@@ -185,7 +186,18 @@ error, and so is setting none.
   Topics are matched ignoring case and are written as GitHub shows them: lowercase letters, digits,
   and hyphens. Selecting by topic costs nothing extra — the listing that enumerates an org already
   carries every repository's topics.
-- The six filter fields apply to `org` and `user` groups. A `repos` entry names a repository
+- `exclude_topics` drops a repository carrying any one of its topics, after `topics` has had its
+  say — every `docker` repository except the ones tagged `deprecated`:
+
+  ```yaml
+  groups:
+    images:
+      org: specsnl
+      topics: [docker]
+      exclude_topics: [deprecated]
+  ```
+
+- The seven filter fields apply to `org` and `user` groups. A `repos` entry names a repository
   outright and is never filtered out from under you, so a `repos` group that sets any filter is an
   error — even one written as its default, like `skip_archived: true`. List only the repositories
   you want instead.
@@ -293,6 +305,7 @@ skip, because a misspelt filter would quietly widen a group.
 | A group setting both `org:` and `repos:`, or neither                | A group has exactly one source                                                                                                           |
 | `repos:` together with `exclude:`, `skip_forks:`, or another filter | A named repository is never filtered, so the filter would do nothing                                                                     |
 | `topics: ["docker image"]`, `topics: [-php]`                        | GitHub could not hold such a topic, so the group would select nothing                                                                    |
+| `topics: [docker]` with `exclude_topics: [docker]`                  | The group could never select anything                                                                                                    |
 | `include_groups` that comes back round to itself                    | The group cannot be resolved to a set of repositories                                                                                    |
 | `repos: [labelsync]`, `repos: ["specs nl/x"]`                       | Repositories are written `owner/repo`, in GitHub's own characters                                                                        |
 | A rename `to:` a name no label declares                             | The rename would land on nothing                                                                                                         |

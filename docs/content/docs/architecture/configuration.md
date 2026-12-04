@@ -106,16 +106,16 @@ valid and an `anyOf` turns a misspelt key into "not valid under any of the given
 `Parse` normalises before it returns, so no later stage has to ask whether a colour still has its
 `#` or whether a label's groups have been filled in.
 
-| Input                                     | Normalised to                                         |
-|-------------------------------------------|-------------------------------------------------------|
-| `color: "#D73A4A"`                        | `d73a4a` — one leading `#` stripped, then lowercased  |
-| `name: "  type: bug  "`                   | `type: bug` — trimmed                                 |
-| `from` / `to` in a rename                 | Trimmed, because they are matched against label names |
-| A label with no `groups`                  | A copy of `defaults.groups`                           |
-| A group with no `skip_archived`           | `true`                                                |
-| A group with no `skip_forks`              | `true`                                                |
-| A group with no `visibility`              | `all`                                                 |
-| `topics: [" Docker ", docker]` in a group | `[docker]` — trimmed, lowercased, and deduplicated    |
+| Input                                             | Normalised to                                         |
+|---------------------------------------------------|-------------------------------------------------------|
+| `color: "#D73A4A"`                                | `d73a4a` — one leading `#` stripped, then lowercased  |
+| `name: "  type: bug  "`                           | `type: bug` — trimmed                                 |
+| `from` / `to` in a rename                         | Trimmed, because they are matched against label names |
+| A label with no `groups`                          | A copy of `defaults.groups`                           |
+| A group with no `skip_archived`                   | `true`                                                |
+| A group with no `skip_forks`                      | `true`                                                |
+| A group with no `visibility`                      | `all`                                                 |
+| `topics` / `exclude_topics: [" Docker ", docker]` | `[docker]` — trimmed, lowercased, and deduplicated    |
 
 Only **one** leading `#` is stripped: `##abc` normalises to `#abc`, which is invalid, which is the
 point. Normalisation tidies, it never repairs — a repaired colour would silently apply a colour
@@ -176,6 +176,7 @@ before a single request is sent.
 | Every group has exactly one source                         | `ErrAmbiguousGroupSource`     | `resolve.go`              |
 | A `repos` group writes no filter key                       | `ErrInvalidGroupFilter`       | `resolve.go`              |
 | Every topic is one GitHub could hold                       | `ErrInvalidTopic`             | `resolve.go`              |
+| No topic is both required and excluded                     | `ErrInvalidGroupFilter`       | `resolve.go`              |
 | Every group `include_groups` names exists                  | `ErrUnknownGroup`             | `resolve.go`              |
 | `include_groups` has no cycle                              | `ErrCyclicGroup`              | `resolve.go`              |
 | `repos` entries are `owner/repo`                           | `ErrInvalidRepoRef`           | `resolve.go`              |
@@ -414,8 +415,13 @@ so a topic the API returned in another case still counts. A topic outside GitHub
 select nothing. The reason a repository was dropped names the first topic it lacks —
 `missing topic: php`.
 
-Filters — the globs, `skip_archived`, `skip_forks`, `visibility`, `topics` — apply to `org` and
-`user` selectors only. A `repos` entry names a repository outright and carries none of them: a filter that
+`exclude_topics` is the other direction: a repository carrying **any** of them is dropped, checked
+after `topics`, with the reason `excluded topic: deprecated`. It is normalised and validated the same
+way. A topic both required and excluded is `ErrInvalidGroupFilter` rather than a group that quietly
+selects nothing — the comparison happens after normalisation, so `docker` and `Docker` collide.
+
+Filters — the globs, `skip_archived`, `skip_forks`, `visibility`, `topics`, `exclude_topics` —
+apply to `org` and `user` selectors only. A `repos` entry names a repository outright and carries none of them: a filter that
 silently dropped a repository the config asked for by name is a surprise, not a safety net.
 
 A filter *written* on a `repos` group is therefore `ErrInvalidGroupFilter` (`checkGroupFilters`,

@@ -386,7 +386,7 @@ one way to touch a repository the config does not cover, which is the safety pro
 tool rests on.
 
 It is judged exactly as enumeration would judge it. When an `org` or `user` group for its owner
-filters on something only GitHub knows — archived, fork, visibility, or `topics` — the run reads the
+filters on something only GitHub knows — archived, fork, visibility, or topics — the run reads the
 repository once first, so an archived repository is still skipped and a `topics` group still only
 selects the repositories carrying its topics. A repository that cannot be read is reported like any
 other inaccessible one.
