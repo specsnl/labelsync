@@ -107,6 +107,7 @@ Use "labelsync <command> --help" for more information about a command.`,
 		newExportCmd(app),
 		newGroupsCmd(app),
 		newInitCmd(app),
+		newSchemaCmd(app),
 		newSyncCmd(app),
 		newVersionCmd(app),
 	)
