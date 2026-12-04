@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"maps"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -19,6 +20,12 @@ import (
 // ordinary repository name, which is also why a trailing ".git" cannot be told
 // apart from a name and is taken literally.
 var repoNamePattern = regexp.MustCompile(`^[\w.-]+$`)
+
+// topicPattern is GitHub's own rule for a topic: lowercase letters, digits, and
+// hyphens, starting with a letter or digit, at most 50 characters. Topics are
+// lowercased before they get here, so an uppercase letter is never the reason
+// one fails.
+var topicPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,49}$`)
 
 // SourceKind names where a selector's repositories come from. There is no kind
 // for include_groups: composition is flattened away during resolution, so what
@@ -55,6 +62,11 @@ type Repo struct {
 	Archived bool
 	Fork     bool
 	Private  bool
+
+	// Topics are the repository's GitHub topics, as the listing returns them.
+	// Like the flags above, they are unknown — empty — for a repository nobody
+	// enumerated or looked up.
+	Topics []string
 
 	// HasIssues is whether the repository has issues enabled, and nil when that
 	// is not known. It is **not** a filter and nothing skips on it: the GH-17
@@ -122,9 +134,20 @@ type Selector struct {
 	Include []string
 	Exclude []string
 
+	// NarrowedIncludes are the include lists of the composed groups this
+	// selector was narrowed by, one per group. A repository has to match a
+	// glob from each of them as well as from Include: every level that sets
+	// an include narrows, and none of them widens another.
+	NarrowedIncludes [][]string
+
 	SkipArchived bool
 	SkipForks    bool
 	Visibility   Visibility
+
+	// Topics must all be on a repository for it to be selected, and none of
+	// ExcludeTopics may be.
+	Topics        []string
+	ExcludeTopics []string
 
 	// AuthenticatedUser records which of the two user endpoints enumeration has
 	// to call. GET /user/repos?affiliation=owner sees private repositories but
@@ -144,6 +167,8 @@ const (
 	rejectedFork       = "a fork, and skip_forks is on"
 	rejectedNotInclude = "matched by no include glob"
 	rejectedExclude    = "matched by an exclude glob"
+	rejectedTopic      = "missing topic: "
+	rejectedExclTopic  = "excluded topic: "
 )
 
 // Matches reports whether repo belongs to this selector. It answers the same
@@ -192,11 +217,62 @@ func (s Selector) Reject(repo Repo) string {
 	case len(s.Include) > 0 && !anyGlob(s.Include, repo.Name):
 		return rejectedNotInclude
 
+	case slices.ContainsFunc(s.NarrowedIncludes, func(include []string) bool { return !anyGlob(include, repo.Name) }):
+		return rejectedNotInclude
+
 	case anyGlob(s.Exclude, repo.Name):
 		return rejectedExclude
 	}
 
+	if missing := s.missingTopic(repo); missing != "" {
+		return rejectedTopic + missing
+	}
+
+	if excluded := firstCarried(repo, s.ExcludeTopics); excluded != "" {
+		return rejectedExclTopic + excluded
+	}
+
 	return ""
+}
+
+// firstCarried returns the first of topics the repository carries, or "".
+func firstCarried(repo Repo, topics []string) string {
+	for _, topic := range topics {
+		if carries(repo, topic) {
+			return topic
+		}
+	}
+
+	return ""
+}
+
+func carries(repo Repo, topic string) bool {
+	return slices.ContainsFunc(repo.Topics, func(have string) bool { return strings.EqualFold(have, topic) })
+}
+
+// missingTopic returns the first of the selector's topics the repository does
+// not carry, or "" when it carries them all.
+func (s Selector) missingTopic(repo Repo) string {
+	for _, topic := range s.Topics {
+		if !carries(repo, topic) {
+			return topic
+		}
+	}
+
+	return ""
+}
+
+// NeedsMetadata reports whether deciding membership takes more than a
+// repository's name: whether it is archived, a fork, private, or which topics
+// it carries. Enumeration always knows these; a repository named with --repo
+// only does once it has been looked up.
+func (s Selector) NeedsMetadata() bool {
+	if s.Kind == SourceRepos {
+		return false
+	}
+
+	return s.SkipArchived || s.SkipForks || s.Visibility != VisibilityAll ||
+		len(s.Topics) > 0 || len(s.ExcludeTopics) > 0
 }
 
 // matches reports whether repo has the visibility this value asks for. An
@@ -233,6 +309,7 @@ func (w Warning) String() string {
 type Resolution struct {
 	labels   []Label
 	groups   map[string][]Selector
+	leaves   map[string]Selector
 	names    []string
 	warnings []Warning
 }
@@ -250,13 +327,14 @@ type Resolution struct {
 // does not exist is ErrUnknownGroup from validate.go, not from here — a label
 // is not part of the graph, and its group simply matches no repository.
 func (c *Config) Resolve(authenticatedUser string) (*Resolution, error) {
+	leaves := make(map[string]Selector, len(c.Groups))
+
 	r := &Resolution{
 		labels: c.Labels,
 		groups: make(map[string][]Selector, len(c.Groups)),
+		leaves: leaves,
 		names:  slices.Sorted(maps.Keys(c.Groups)),
 	}
-
-	leaves := make(map[string]Selector, len(c.Groups))
 
 	// Every leaf group first, so composition can be flattened in one pass over
 	// a complete map rather than recursing into a group that has not been
@@ -266,6 +344,10 @@ func (c *Config) Resolve(authenticatedUser string) (*Resolution, error) {
 
 		sources, err := checkGroupSource(name, group)
 		if err != nil {
+			return nil, err
+		}
+
+		if err := checkGroupFilters(name, group, sources[0]); err != nil {
 			return nil, err
 		}
 
@@ -321,29 +403,57 @@ func (r *Resolution) SelectorsFor(group string) []Selector {
 	return slices.Clone(r.groups[group])
 }
 
-// Selectors returns every distinct selector in the config, sorted by the group
-// that defined it. This is the enumeration work list: one walk per selector
-// covers every group, however many composed groups point at it.
+// Selectors returns the selector of every group that names its repositories
+// itself, sorted by group. This is the enumeration work list: one walk per
+// selector covers every group, however many composed groups point at it.
+//
+// These are the selectors as their own groups define them, never a copy a
+// composed group narrowed. Every narrowed copy selects a subset of its leaf, so
+// walking the leaf once and judging its listing again per copy answers every
+// group from one listing — see [Resolution.Leaves].
 func (r *Resolution) Selectors() []Selector {
-	seen := make(map[string]bool, len(r.groups))
+	return r.Leaves(slices.Collect(maps.Values(r.leaves)))
+}
+
+// Leaves returns the leaf selectors the given selectors came from, distinct
+// and sorted by group: what has to be enumerated to answer them. A selector a
+// composed group narrowed comes back as the leaf it was narrowed from.
+func (r *Resolution) Leaves(selectors []Selector) []Selector {
+	seen := make(map[string]bool, len(selectors))
 
 	var out []Selector
 
-	for _, name := range r.names {
-		for _, selector := range r.groups[name] {
-			if seen[selector.Group] {
-				continue
-			}
-
-			seen[selector.Group] = true
-
-			out = append(out, selector)
+	for _, selector := range selectors {
+		if seen[selector.Group] {
+			continue
 		}
+
+		seen[selector.Group] = true
+
+		out = append(out, r.leaves[selector.Group])
 	}
 
 	slices.SortFunc(out, func(a, b Selector) int { return strings.Compare(a.Group, b.Group) })
 
 	return out
+}
+
+// NeedsLookup reports whether deciding which groups select repo takes more than
+// its owner and name — whether some org or user selector for its owner filters
+// on something only GitHub knows about it. It is the question a --repo target
+// is asked: one that never went through enumeration has no metadata, and
+// judging it without would let skip_archived, skip_forks, visibility, and
+// topics all pass by default.
+func (r *Resolution) NeedsLookup(repo Repo) bool {
+	for _, name := range r.names {
+		if slices.ContainsFunc(r.groups[name], func(s Selector) bool {
+			return s.NeedsMetadata() && strings.EqualFold(s.Owner, repo.Owner)
+		}) {
+			return true
+		}
+	}
+
+	return false
 }
 
 // Matches reports whether group selects repo. A group that does not exist
@@ -424,14 +534,13 @@ func (f *flattener) flatten(name string, path []string) ([]Selector, error) {
 	f.open[name] = true
 	defer delete(f.open, name)
 
-	var (
-		out  []Selector
-		seen = make(map[string]bool)
-	)
+	var out []Selector
+
+	group := f.groups[name]
 
 	// Config order, not sorted: the file's order is already deterministic, and
 	// it is the order a reader expects the union to be listed in.
-	for _, include := range f.groups[name].IncludeGroups {
+	for _, include := range group.IncludeGroups {
 		if _, ok := f.groups[include]; !ok {
 			return nil, fmt.Errorf("%w: group %q includes %q", labelsync.ErrUnknownGroup, name, include)
 		}
@@ -442,19 +551,153 @@ func (f *flattener) flatten(name string, path []string) ([]Selector, error) {
 		}
 
 		for _, selector := range selectors {
-			if seen[selector.Group] {
-				continue
+			narrowed, err := f.narrow(name, group, selector)
+			if err != nil {
+				return nil, err
 			}
 
-			seen[selector.Group] = true
-
-			out = append(out, selector)
+			// Compared whole rather than by group: in a diamond, the same
+			// leaf can arrive narrowed two different ways, and the group
+			// selects the union of both.
+			if !slices.ContainsFunc(out, func(s Selector) bool { return reflect.DeepEqual(s, narrowed) }) {
+				out = append(out, narrowed)
+			}
 		}
 	}
 
 	f.done[name] = out
 
 	return out, nil
+}
+
+// narrow ANDs the filters a composed group wrote onto one selector it
+// includes. Only the keys the file wrote are pushed down: the defaults would
+// otherwise let a composite's skip_forks: true override a child's
+// skip_forks: false that nobody on the composite asked to change.
+//
+// Every rule narrows and none widens, so a composite selects a subset of what
+// its children select — which is what lets enumeration walk each leaf once.
+func (f *flattener) narrow(name string, group Group, s Selector) (Selector, error) {
+	if !slices.ContainsFunc(filterKeys, group.wrote) {
+		return s, nil
+	}
+
+	if s.Kind == SourceRepos {
+		key := filterKeys[slices.IndexFunc(filterKeys, group.wrote)]
+
+		return Selector{}, fmt.Errorf("%w: group %q sets %s, and includes the repos group %q (%s) — a named repository is never filtered",
+			labelsync.ErrInvalidGroupFilter, name, key, s.Group, strings.Join(f.chain(name, s.Group), " -> "))
+	}
+
+	out := s
+
+	if group.wrote("include") && len(group.Include) > 0 {
+		out.NarrowedIncludes = append(slices.Clone(s.NarrowedIncludes), group.Include)
+	}
+
+	if group.wrote("exclude") {
+		out.Exclude = union(s.Exclude, group.Exclude)
+	}
+
+	if group.wrote("skip_archived") {
+		out.SkipArchived = s.SkipArchived || group.SkipArchived
+	}
+
+	if group.wrote("skip_forks") {
+		out.SkipForks = s.SkipForks || group.SkipForks
+	}
+
+	if group.wrote("visibility") {
+		visibility, ok := intersectVisibility(s.Visibility, group.Visibility)
+		if !ok {
+			return Selector{}, fmt.Errorf("%w: group %q sets visibility %s, and includes group %q, which selects visibility %s — together they select nothing",
+				labelsync.ErrInvalidGroupFilter, name, group.Visibility, s.Group, s.Visibility)
+		}
+
+		out.Visibility = visibility
+	}
+
+	out.Topics = union(s.Topics, group.Topics)
+	out.ExcludeTopics = union(s.ExcludeTopics, group.ExcludeTopics)
+
+	if topic, clash := firstShared(out.Topics, out.ExcludeTopics); clash {
+		return Selector{}, fmt.Errorf("%w: group %q and the group %q it includes between them both require and exclude the topic %q, so it can never select anything",
+			labelsync.ErrInvalidGroupFilter, name, s.Group, topic)
+	}
+
+	return out, nil
+}
+
+// chain returns the include_groups path from one group to another, for the
+// message that has to say how a composite reaches a repos group through
+// nesting. Groups are walked in the order the file lists them, so the path is
+// the first one a reader would find.
+//
+// visited guards against a cycle in a branch flatten has not reached yet: the
+// walk may wander there before the cycle is reported.
+func (f *flattener) chain(from, to string) []string {
+	return f.chainFrom(from, to, make(map[string]bool))
+}
+
+func (f *flattener) chainFrom(from, to string, visited map[string]bool) []string {
+	if from == to {
+		return []string{to}
+	}
+
+	if visited[from] {
+		return nil
+	}
+
+	visited[from] = true
+
+	for _, include := range f.groups[from].IncludeGroups {
+		if rest := f.chainFrom(include, to, visited); rest != nil {
+			return append([]string{from}, rest...)
+		}
+	}
+
+	return nil
+}
+
+// intersectVisibility combines two visibility filters, reporting false when
+// together they admit nothing.
+func intersectVisibility(a, b Visibility) (Visibility, bool) {
+	switch {
+	case a == b || b == VisibilityAll:
+		return a, true
+	case a == VisibilityAll:
+		return b, true
+	default:
+		return "", false
+	}
+}
+
+// union appends the items of b that a does not already hold, into a new slice.
+func union(a, b []string) []string {
+	if len(b) == 0 {
+		return a
+	}
+
+	out := slices.Clone(a)
+
+	for _, item := range b {
+		if !slices.Contains(out, item) {
+			out = append(out, item)
+		}
+	}
+
+	return out
+}
+
+// firstShared returns the first item of a that b also holds.
+func firstShared(a, b []string) (string, bool) {
+	for _, item := range a {
+		if slices.Contains(b, item) {
+			return item, true
+		}
+	}
+
+	return "", false
 }
 
 // leafSelector builds the selector for a group that names repositories itself,
@@ -472,6 +715,8 @@ func leafSelector(name string, group Group, source, authenticatedUser string) (S
 		SkipArchived: group.SkipArchived,
 		SkipForks:    group.SkipForks,
 		Visibility:   group.Visibility,
+		Topics:        group.Topics,
+		ExcludeTopics: group.ExcludeTopics,
 	}
 
 	switch source {
@@ -555,6 +800,43 @@ func checkGroupSource(name string, group Group) ([]string, error) {
 	default:
 		return nil, fmt.Errorf("%w: group %q sets %s", labelsync.ErrAmbiguousGroupSource, name, strings.Join(sources, " and "))
 	}
+}
+
+// filterKeys are the group keys that narrow the repositories a source lists,
+// in the order the reference table lists them.
+var filterKeys = []string{"include", "exclude", "skip_archived", "skip_forks", "visibility", "topics", "exclude_topics"}
+
+// checkGroupFilters rejects a filter written on a repos group. A repos entry
+// names a repository outright and is never filtered out from under you, so a
+// filter there could only ever do nothing — and a key that silently does
+// nothing is one the file's author believes is doing something.
+func checkGroupFilters(name string, group Group, source string) error {
+	for _, topic := range slices.Concat(group.Topics, group.ExcludeTopics) {
+		if !topicPattern.MatchString(topic) {
+			return fmt.Errorf("%w: group %q: %q — a topic is lowercase letters, digits, and hyphens, starting with a letter or digit, at most 50 characters",
+				labelsync.ErrInvalidTopic, name, topic)
+		}
+	}
+
+	for _, topic := range group.Topics {
+		if slices.Contains(group.ExcludeTopics, topic) {
+			return fmt.Errorf("%w: group %q both requires and excludes the topic %q, so it can never select anything",
+				labelsync.ErrInvalidGroupFilter, name, topic)
+		}
+	}
+
+	if source != sourceRepos {
+		return nil
+	}
+
+	for _, key := range filterKeys {
+		if group.wrote(key) {
+			return fmt.Errorf("%w: group %q names its repositories, so it cannot set %s — list only the repositories you want",
+				labelsync.ErrInvalidGroupFilter, name, key)
+		}
+	}
+
+	return nil
 }
 
 // anyGlob reports whether name matches any of the patterns. Matching is

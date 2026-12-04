@@ -15,6 +15,11 @@ const (
 	// directory is ErrAmbiguousConfigFile.
 	ConfigYMLFile  = "labels.yml"
 	ConfigYAMLFile = "labels.yaml"
+
+	// SchemaURL is where the config's JSON Schema is published. It is named in
+	// the yaml-language-server modeline that init and export write, so it is a
+	// public address: the docs site serves the file `labelsync schema` prints.
+	SchemaURL = "https://labelsync.specs.dev/schema/v1.json"
 )
 
 // ConfigFileNames lists the accepted config file names, in the order a directory

@@ -63,12 +63,18 @@ type repoEntry struct {
 	Fork      bool
 	Private   bool
 	HasIssues bool
+	Topics    []string
 }
 
 func (r repoEntry) json() string {
+	topics := make([]string, 0, len(r.Topics))
+	for _, topic := range r.Topics {
+		topics = append(topics, fmt.Sprintf("%q", topic))
+	}
+
 	return fmt.Sprintf(
-		`{"name":%q,"owner":{"login":%q},"archived":%t,"fork":%t,"private":%t,"has_issues":%t}`,
-		r.Name, r.Owner, r.Archived, r.Fork, r.Private, r.HasIssues,
+		`{"name":%q,"owner":{"login":%q},"archived":%t,"fork":%t,"private":%t,"has_issues":%t,"topics":[%s]}`,
+		r.Name, r.Owner, r.Archived, r.Fork, r.Private, r.HasIssues, strings.Join(topics, ","),
 	)
 }
 
@@ -659,5 +665,169 @@ func TestUnionDeduplicatesAndSorts(t *testing.T) {
 	want := []string{"acme/widget", "specsnl/labelsync"}
 	if got := names(Union(selections)); !slicesEqual(got, want) {
 		t.Errorf("Union() = %v, want %v", got, want)
+	}
+}
+
+// TestEnumerateFiltersOnTopicsFromTheListing covers the cost model of a topics
+// filter: the listing already returns every repository's topics, so selecting
+// by them takes no request beyond the pages the org needs anyway.
+func TestEnumerateFiltersOnTopicsFromTheListing(t *testing.T) {
+	client, log := enumerator(t, func(w http.ResponseWriter, _ *http.Request) {
+		write(w, listing(
+			repoEntry{Owner: "specsnl", Name: "php-8.4", Topics: []string{"docker", "php"}},
+			repoEntry{Owner: "specsnl", Name: "node-22", Topics: []string{"docker", "node"}},
+			repoEntry{Owner: "specsnl", Name: "labelsync"},
+		))
+	})
+
+	selector := orgSelector("php-images", "specsnl")
+	selector.Topics = []string{"docker", "php"}
+
+	selections, err := client.Select(t.Context(), []config.Selector{selector}, 8)
+	if err != nil {
+		t.Fatalf("Select() error = %v, want nil", err)
+	}
+
+	if got := names(selections[0].Repos); !slicesEqual(got, []string{"specsnl/php-8.4"}) {
+		t.Errorf("selected = %v, want [specsnl/php-8.4]", got)
+	}
+
+	if got := selections[0].Repos[0].Topics; !slicesEqual(got, []string{"docker", "php"}) {
+		t.Errorf("topics = %v, want them carried from the listing", got)
+	}
+
+	reasons := make(map[string]string)
+	for _, rejected := range selections[0].Rejected {
+		reasons[rejected.Repo.String()] = rejected.Reason
+	}
+
+	want := map[string]string{
+		"specsnl/node-22":   "missing topic: php",
+		"specsnl/labelsync": "missing topic: docker",
+	}
+
+	for repo, reason := range want {
+		if reasons[repo] != reason {
+			t.Errorf("%s rejected for %q, want %q", repo, reasons[repo], reason)
+		}
+	}
+
+	if got := len(log.all()); got != 1 {
+		t.Errorf("requests = %d, want the one listing page", got)
+	}
+
+	log.assertNoPerRepoGet(t)
+}
+
+// TestLookupRepos covers the --repo lookup: one GET per repository, the
+// metadata enumeration would have known, the names as they were asked for, and
+// an unreadable repository recorded and left out rather than ending the run.
+func TestLookupRepos(t *testing.T) {
+	client, log := enumerator(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.EscapedPath() {
+		case "/repos/specsnl/php-8.4":
+			write(w, repoEntry{Owner: "specsnl", Name: "php-8.4", Archived: true, HasIssues: true, Topics: []string{"docker", "php"}}.json())
+		case "/repos/SpecsNL/Old-Name":
+			write(w, repoEntry{Owner: "specsnl", Name: "new-name", Fork: true}.json())
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			write(w, errorBody("Not Found"))
+		}
+	})
+
+	asked := []config.Repo{
+		{Owner: "specsnl", Name: "php-8.4"},
+		{Owner: "specsnl", Name: "gone"},
+		{Owner: "SpecsNL", Name: "Old-Name"},
+	}
+
+	got, err := client.LookupRepos(t.Context(), asked, 8)
+	if err != nil {
+		t.Fatalf("LookupRepos() error = %v, want nil: an unreadable repository is a skip", err)
+	}
+
+	if gotNames := names(got); !slicesEqual(gotNames, []string{"specsnl/php-8.4", "SpecsNL/Old-Name"}) {
+		t.Fatalf("LookupRepos() = %v, want the readable ones in the order asked, under the names asked", gotNames)
+	}
+
+	if !got[0].Archived || !slicesEqual(got[0].Topics, []string{"docker", "php"}) || got[0].HasIssues == nil {
+		t.Errorf("php-8.4 = %+v, want archived, its topics, and HasIssues known", got[0])
+	}
+
+	if !got[1].Fork {
+		t.Errorf("Old-Name = %+v, want the fork flag from the renamed repository", got[1])
+	}
+
+	if n := len(log.all()); n != len(asked) {
+		t.Errorf("requests = %d, want one per repository", n)
+	}
+
+	if failures := client.Failures().All(); len(failures) != 1 || failures[0].Repo != "specsnl/gone" {
+		t.Errorf("failures = %+v, want specsnl/gone recorded", failures)
+	}
+}
+
+// TestLookupReposFailsOnRunErrors: a 401 is the run's failure, not one
+// repository's.
+func TestLookupReposFailsOnRunErrors(t *testing.T) {
+	client, _ := enumerator(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		write(w, errorBody("Bad credentials"))
+	})
+
+	if _, err := client.LookupRepos(t.Context(), []config.Repo{{Owner: "specsnl", Name: "x"}}, 8); err == nil {
+		t.Fatal("LookupRepos() error = nil, want the 401 to end the run")
+	}
+}
+
+// TestNarrowJudgesTheLeafListingAgain covers a composite's answer: its
+// narrowed selector re-judges what the leaf listed, moving what it rejects to
+// Rejected with its own reason and keeping what the leaf already rejected.
+func TestNarrowJudgesTheLeafListingAgain(t *testing.T) {
+	leaf := orgSelector("org", "specsnl")
+	leaf.SkipArchived = true
+
+	narrowed := leaf
+	narrowed.Topics = []string{"php"}
+
+	php := config.Repo{Owner: "specsnl", Name: "php-8.4", Topics: []string{"php"}}
+	node := config.Repo{Owner: "specsnl", Name: "node-22", Topics: []string{"node"}}
+	old := config.Repo{Owner: "specsnl", Name: "php-5.6", Archived: true, Topics: []string{"php"}}
+
+	selections := []Selection{{
+		Selector: leaf,
+		Repos:    []config.Repo{php, node},
+		Rejected: []Rejected{{Repo: old, Reason: "archived, and skip_archived is on"}},
+	}}
+
+	got := Narrow(selections, []config.Selector{narrowed, leaf, orgSelector("gone", "nobody")})
+
+	if len(got) != 3 {
+		t.Fatalf("Narrow() returned %d selections, want one per selector", len(got))
+	}
+
+	if repos := names(got[0].Repos); !slicesEqual(repos, []string{"specsnl/php-8.4"}) {
+		t.Errorf("narrowed selects %v, want [specsnl/php-8.4]", repos)
+	}
+
+	reasons := make(map[string]string)
+	for _, rejected := range got[0].Rejected {
+		reasons[rejected.Repo.String()] = rejected.Reason
+	}
+
+	if reasons["specsnl/node-22"] != "missing topic: php" {
+		t.Errorf("node-22 rejected for %q, want the narrowed selector's reason", reasons["specsnl/node-22"])
+	}
+
+	if reasons["specsnl/php-5.6"] != "archived, and skip_archived is on" {
+		t.Errorf("php-5.6 rejected for %q, want it still rejected as archived", reasons["specsnl/php-5.6"])
+	}
+
+	if repos := names(got[1].Repos); !slicesEqual(repos, []string{"specsnl/php-8.4", "specsnl/node-22"}) {
+		t.Errorf("the leaf itself selects %v, want its own answer unchanged", repos)
+	}
+
+	if len(got[2].Repos) != 0 || got[2].Selector.Group != "gone" {
+		t.Errorf("a selector with no listed leaf = %+v, want an empty answer", got[2])
 	}
 }

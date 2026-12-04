@@ -26,6 +26,33 @@ when the other one holds a perfectly good file. The ETag cache lives under
 `--config` takes a file or a directory: `--config ./ops` searches `./ops` for both spellings, the
 same way the working directory is searched.
 
+## Editor support
+
+The files `labelsync init` and `labelsync export` write start with a line that points editors at
+the config's JSON Schema:
+
+```yaml
+# yaml-language-server: $schema=https://labelsync.specs.dev/schema/v1.json
+```
+
+Add the same line to a file you wrote by hand. With it, an editor completes keys, shows what each
+one does on hover, and marks an unknown key or a malformed colour as you type.
+
+| Editor                          | What it takes                                                                                 |
+|---------------------------------|-----------------------------------------------------------------------------------------------|
+| VS Code                         | The Red Hat YAML extension, which reads the line above                                        |
+| Neovim, Helix, Zed              | `yaml-language-server`, which reads the line above                                            |
+| IntelliJ IDEA, GoLand, PhpStorm | A mapping under *Settings → Languages & Frameworks → Schemas and DTDs → JSON Schema Mappings* |
+| Offline                         | `labelsync schema > labels.schema.json`, and point the line at that file instead of the URL   |
+
+The schema is an aid, not the judge: `labelsync` validates the file itself on every run, and also
+checks what a schema cannot express — a group having exactly one source, a label naming a group
+that exists, renames that land on a label.
+
+labelsync is deliberately not in the [SchemaStore](https://www.schemastore.org/) catalogue, which
+editors consult by file name. Other label tools use `labels.yml` too — `.github/labels.yml` is
+common — and a catalogue entry would mark their files as invalid.
+
 ## A complete example
 
 ```yaml
@@ -128,16 +155,66 @@ error, and so is setting none.
 | `user`           | string   | source     | Every repository owned by a user                                                    |
 | `repos`          | []string | source     | An explicit `owner/repo` list                                                       |
 | `include_groups` | []string | source     | The union of other groups. May nest; cycles are an error                            |
-| `include`        | []string | org/user   | Glob allowlist on the repository name. Empty means everything                       |
-| `exclude`        | []string | org/user   | Glob denylist on the repository name, applied after `include`                       |
-| `skip_archived`  | bool     | org/user   | Default `true`. Archived repositories reject writes, so filtering beats discovering |
-| `skip_forks`     | bool     | org/user   | Default `true`                                                                      |
-| `visibility`     | string   | org/user   | `all` \| `public` \| `private`. Default `all`                                       |
+| `include`        | []string | filter     | Glob allowlist on the repository name. Empty means everything                       |
+| `exclude`        | []string | filter     | Glob denylist on the repository name, applied after `include`                       |
+| `skip_archived`  | bool     | filter     | Default `true`. Archived repositories reject writes, so filtering beats discovering |
+| `skip_forks`     | bool     | filter     | Default `true`                                                                      |
+| `visibility`     | string   | filter     | `all` \| `public` \| `private`. Default `all`                                       |
+| `topics`         | []string | filter     | GitHub topics a repository must carry — **all** of them                             |
+| `exclude_topics` | []string | filter     | Drops a repository carrying **any** of these topics                                 |
 
 - `include` and `exclude` are globs over the **repository name only**, never `owner/repo`, and
   match case-insensitively — GitHub's names do too. `exclude` runs after `include`.
-- The five filter fields apply to `org` and `user` groups. A `repos` entry names a repository
-  outright and is never filtered out from under you.
+- `topics` keeps a repository only when it carries every listed topic. For *any* of several topics,
+  write one group per topic and combine them with `include_groups`:
+
+  ```yaml
+  groups:
+    php-images:            # docker AND php
+      org: specsnl
+      topics: [docker, php]
+    docker:
+      org: specsnl
+      topics: [docker]
+    php:
+      org: specsnl
+      topics: [php]
+    docker-or-php:         # docker OR php
+      include_groups: [docker, php]
+  ```
+
+  Topics are matched ignoring case and are written as GitHub shows them: lowercase letters, digits,
+  and hyphens. Selecting by topic costs nothing extra — the listing that enumerates an org already
+  carries every repository's topics.
+- `exclude_topics` drops a repository carrying any one of its topics, after `topics` has had its
+  say — every `docker` repository except the ones tagged `deprecated`:
+
+  ```yaml
+  groups:
+    images:
+      org: specsnl
+      topics: [docker]
+      exclude_topics: [deprecated]
+  ```
+
+- A group using `include_groups` may set filters too. They narrow every group it includes — the
+  composite selects what its groups select *and* what its own filters allow:
+
+  ```yaml
+  groups:
+    docker:
+      include_groups: [specs-all, personal]
+      topics: [docker]       # every docker repository in either group
+  ```
+
+  Filters only ever narrow. `include` has to match at every level that sets one, `exclude` and the
+  topic lists add up, `skip_archived: true` and `skip_forks: true` apply to every included group,
+  and `visibility` has to agree. A composite cannot widen what an included group filtered out: a
+  `skip_forks: false` on the composite leaves an included group's `skip_forks: true` as it is.
+- The seven filter fields apply to `org`, `user`, and `include_groups` groups. A `repos` entry names a repository
+  outright and is never filtered out from under you, so a `repos` group that sets any filter is an
+  error — even one written as its default, like `skip_archived: true`. List only the repositories
+  you want instead.
 - `include_groups` is a union, and it may nest. Two groups including each other is an error, and
   the message prints the whole chain — `a -> b -> c -> a`.
 - `user` sees private repositories **only for the account the token belongs to**. Asking for
@@ -222,25 +299,33 @@ that only fits within 50 characters once trimmed is fine.
 ## What makes a file invalid
 
 The whole file is checked as it is read, **before any request is sent**, and the run stops at the
-first problem with the rule it broke. Every rule here is one GitHub enforces anyway; checking
-locally is what turns a `422` halfway through a run into a message naming the line to fix.
+first problem with the rule it broke. Apart from the first, every rule here is one GitHub enforces
+anyway; checking locally is what turns a `422` halfway through a run into a message naming the line
+to fix. The first is labelsync's own: a key it does not know is an error rather than something to
+skip, because a misspelt filter would quietly widen a group.
 
-| The file says                                        | Why it is rejected                                                                                    |
-|------------------------------------------------------|-------------------------------------------------------------------------------------------------------|
-| No `version`, or a `version` other than `1`          | The schema version has to be named, not guessed                                                       |
-| No labels                                            | There is nothing to reconcile                                                                         |
-| `bug` and `Bug`                                      | GitHub cannot hold both — names are case-insensitively unique                                         |
-| Two labels with the same colour                      | Colours are unique across the whole file, not per repository                                          |
-| `color: abc`, `color: "#gggggg"`                     | A colour is 6 hex digits, with or without a leading `#`                                               |
-| A name longer than **50 characters**                 | GitHub's own bound                                                                                    |
-| A description longer than **100 characters**         | GitHub's own bound                                                                                    |
-| `name: "🐛"`                                         | A name may contain emoji, but never be only emoji — `🐛 bug` is fine                                  |
-| A `groups:` entry naming a group that is not defined | Almost always a typo                                                                                  |
-| A group setting both `org:` and `repos:`, or neither | A group has exactly one source                                                                        |
-| `include_groups` that comes back round to itself     | The group cannot be resolved to a set of repositories                                                 |
-| `repos: [labelsync]`, `repos: ["specs nl/x"]`        | Repositories are written `owner/repo`, in GitHub's own characters                                     |
-| A rename `to:` a name no label declares              | The rename would land on nothing                                                                      |
-| A rename whose `from:` is a label the file declares  | Including a case-only rename such as `bug` → `Bug`, which is unnecessary — casing is converged anyway |
+| The file says                                                          | Why it is rejected                                                                                                                       |
+|------------------------------------------------------------------------|------------------------------------------------------------------------------------------------------------------------------------------|
+| `topic: docker`, `skip_archive: true`                                  | A key labelsync does not know, at any level — a misspelt key would otherwise be ignored. The message suggests the key you probably meant |
+| No `version`, or a `version` other than `1`                            | The schema version has to be named, not guessed                                                                                          |
+| No labels                                                              | There is nothing to reconcile                                                                                                            |
+| `bug` and `Bug`                                                        | GitHub cannot hold both — names are case-insensitively unique                                                                            |
+| Two labels with the same colour                                        | Colours are unique across the whole file, not per repository                                                                             |
+| `color: abc`, `color: "#gggggg"`                                       | A colour is 6 hex digits, with or without a leading `#`                                                                                  |
+| A name longer than **50 characters**                                   | GitHub's own bound                                                                                                                       |
+| A description longer than **100 characters**                           | GitHub's own bound                                                                                                                       |
+| `name: "🐛"`                                                           | A name may contain emoji, but never be only emoji — `🐛 bug` is fine                                                                     |
+| A `groups:` entry naming a group that is not defined                   | Almost always a typo                                                                                                                     |
+| A group setting both `org:` and `repos:`, or neither                   | A group has exactly one source                                                                                                           |
+| `repos:` together with `exclude:`, `skip_forks:`, or another filter    | A named repository is never filtered, so the filter would do nothing                                                                     |
+| `topics: ["docker image"]`, `topics: [-php]`                           | GitHub could not hold such a topic, so the group would select nothing                                                                    |
+| `topics: [docker]` with `exclude_topics: [docker]`                     | The group could never select anything                                                                                                    |
+| A composite with `topics:` including a `repos:` group                  | A named repository is never filtered, however it is reached                                                                              |
+| `visibility: public` on a composite over a `visibility: private` group | Together they select nothing                                                                                                             |
+| `include_groups` that comes back round to itself                       | The group cannot be resolved to a set of repositories                                                                                    |
+| `repos: [labelsync]`, `repos: ["specs nl/x"]`                          | Repositories are written `owner/repo`, in GitHub's own characters                                                                        |
+| A rename `to:` a name no label declares                                | The rename would land on nothing                                                                                                         |
+| A rename whose `from:` is a label the file declares                    | Including a case-only rename such as `bug` → `Bug`, which is unnecessary — casing is converged anyway                                    |
 
 `labelsync init` writes a file that satisfies every one of these, which is the quickest way to see
 what a valid one looks like. The scaffold goes through the same rules as part of the test suite, so

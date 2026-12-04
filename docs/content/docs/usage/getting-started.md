@@ -85,6 +85,10 @@ labels worth keeping.
 
 ## 4. Say which repositories
 
+The file's first line points your editor at labelsync's schema, so with YAML support installed you
+get completion and a mark on a misspelt key — see
+[Editor support]({{< ref "./configuration.md#editor-support" >}}).
+
 Open `labels.yml` and replace the single-repository group the export wrote with the set you
 actually want:
 

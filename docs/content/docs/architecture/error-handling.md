@@ -31,6 +31,7 @@ The kind strings are a **public contract**. They may be added to, never renamed.
 | `ErrConfigNotFound`           | `config_not_found`           | No config at `--config`, in the working directory, or under the XDG config dir |
 | `ErrAmbiguousConfigFile`      | `ambiguous_config_file`      | Both `labels.yml` and `labels.yaml` exist in one directory                     |
 | `ErrConfigExists`             | `config_exists`              | `init` was asked to scaffold over an existing config file, without `--force`   |
+| `ErrUnknownConfigKey`         | `unknown_config_key`         | The config holds a key labelsync does not know, at any level                   |
 | `ErrUnsupportedConfigVersion` | `unsupported_config_version` | `version` is missing, or names a schema this binary does not understand        |
 | `ErrEmptyConfig`              | `empty_config`               | The config parses but declares no labels                                       |
 | `ErrDuplicateLabelName`       | `duplicate_label_name`       | Two labels share a name (compared case-insensitively, as GitHub does)          |
@@ -40,6 +41,8 @@ The kind strings are a **public contract**. They may be added to, never renamed.
 | `ErrDescriptionTooLong`       | `description_too_long`       | A description exceeds 100 code points                                          |
 | `ErrUnknownGroup`             | `unknown_group`              | A label, or `defaults.groups`, references an undefined group                   |
 | `ErrAmbiguousGroupSource`     | `ambiguous_group_source`     | A group sets more than one of `org`, `user`, `repos`, `include_groups`         |
+| `ErrInvalidGroupFilter`       | `invalid_group_filter`       | A `repos` group sets a filter, which a named repository never takes            |
+| `ErrInvalidTopic`             | `invalid_topic`              | A group filters on a topic GitHub could not hold                               |
 | `ErrCyclicGroup`              | `cyclic_group`               | `include_groups` forms a cycle                                                 |
 | `ErrInvalidRepoRef`           | `invalid_repo_ref`           | A repository reference is not in `owner/repo` form                             |
 | `ErrInvalidRename`            | `invalid_rename`             | A rename is malformed, chained, or targets a name no label declares            |

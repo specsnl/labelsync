@@ -202,6 +202,61 @@ func compareRepos(a, b config.Repo) int {
 	return strings.Compare(a.Name, b.Name)
 }
 
+// Narrow answers each selector from the selection of the leaf it came from.
+//
+// A composed group that sets filters narrows the selectors of the groups it
+// includes, and a narrowed selector selects a subset of its leaf. So the leaf
+// is listed once, and each selector judges that listing again: what the leaf
+// selected and the copy rejects moves to Rejected with the copy's reason, and
+// what the leaf rejected stays rejected. One listing answers every group that
+// reaches the leaf, however differently each of them narrowed it.
+//
+// selections are the leaves' answers, from [Client.Select]; a selector whose
+// leaf has no selection — its owner could not be listed — is answered empty.
+func Narrow(selections []Selection, selectors []config.Selector) []Selection {
+	byGroup := make(map[string]Selection, len(selections))
+	for _, selection := range selections {
+		byGroup[selection.Selector.Group] = selection
+	}
+
+	out := make([]Selection, 0, len(selectors))
+
+	for _, selector := range selectors {
+		out = append(out, byGroup[selector.Group].judge(selector))
+	}
+
+	return out
+}
+
+// judge re-applies a selector to what this selection listed.
+func (s Selection) judge(selector config.Selector) Selection {
+	if selector.Kind == config.SourceRepos {
+		return Selection{Selector: selector, Repos: s.Repos}
+	}
+
+	out := Selection{Selector: selector}
+
+	for _, repo := range s.Repos {
+		if reason := selector.Reject(repo); reason != "" {
+			out.Rejected = append(out.Rejected, Rejected{Repo: repo, Reason: reason})
+
+			continue
+		}
+
+		out.Repos = append(out.Repos, repo)
+	}
+
+	for _, rejected := range s.Rejected {
+		if reason := selector.Reject(rejected.Repo); reason != "" {
+			rejected.Reason = reason
+		}
+
+		out.Rejected = append(out.Rejected, rejected)
+	}
+
+	return out
+}
+
 // selectorRepos lists one selector's repositories and splits them into the ones
 // it selects and the ones its filters removed.
 //
@@ -272,26 +327,100 @@ func (c *Client) listRepos(ctx context.Context, selector config.Selector) ([]con
 		}
 
 		for _, repo := range page {
-			out = append(out, config.Repo{
-				Owner:    repo.GetOwner().GetLogin(),
-				Name:     repo.GetName(),
-				Archived: repo.GetArchived(),
-				Fork:     repo.GetFork(),
-				Private:  repo.GetPrivate(),
-
-				// Carried, never filtered on. This is the only place the value
-				// enters the program, and the only place it is ever known: a
-				// repository the config named outright was not enumerated, so
-				// its flag stays nil rather than defaulting to a note nobody
-				// checked.
-				HasIssues: new(repo.GetHasIssues()),
-			})
+			out = append(out, repoOf(repo))
 		}
 
 		if opts.Page == 0 {
 			return out, nil
 		}
 	}
+}
+
+// repoOf keeps what a selector looks at from a repository the API returned.
+// The listings and the single-repository read return the same object, so a
+// repository judged after a --repo lookup is judged on exactly the facts an
+// enumerated one is.
+func repoOf(repo *gogithub.Repository) config.Repo {
+	return config.Repo{
+		Owner:    repo.GetOwner().GetLogin(),
+		Name:     repo.GetName(),
+		Archived: repo.GetArchived(),
+		Fork:     repo.GetFork(),
+		Private:  repo.GetPrivate(),
+		Topics:   slices.Clone(repo.Topics),
+
+		// Carried, never filtered on. The API is the only place the value
+		// enters the program: a repository the config named outright was not
+		// enumerated, so its flag stays nil rather than defaulting to a note
+		// nobody checked.
+		HasIssues: new(repo.GetHasIssues()),
+	}
+}
+
+// LookupRepos reads each repository with one GET /repos/{owner}/{repo}, for
+// the --repo targets that never went through enumeration but are judged by a
+// selector that filters on what only GitHub knows: archived, fork, private,
+// topics. The result keeps the order it was given.
+//
+// A repository that cannot be read is recorded by Do and left out, the same as
+// an owner that cannot be listed — the summary names it and the run carries
+// on. Anything else ends the run.
+func (c *Client) LookupRepos(ctx context.Context, repos []config.Repo, concurrency int) ([]config.Repo, error) {
+	if concurrency <= 0 {
+		concurrency = defaultConcurrency
+	}
+
+	found := make([]*config.Repo, len(repos))
+
+	group, ctx := errgroup.WithContext(ctx)
+	group.SetLimit(concurrency)
+
+	for i, repo := range repos {
+		group.Go(func() error {
+			var got *gogithub.Repository
+
+			err := c.Do(ctx, repo.String(), "read repository", func(ctx context.Context) (*gogithub.Response, error) {
+				var (
+					resp *gogithub.Response
+					err  error
+				)
+
+				got, resp, err = c.rest.Repositories.Get(ctx, repo.Owner, repo.Name)
+
+				return resp, err
+			})
+			if err != nil {
+				if errors.Is(err, labelsync.ErrRepoInaccessible) {
+					return nil
+				}
+
+				return err
+			}
+
+			// Under the name it was asked for. A renamed repository answers
+			// under its new name, and the run should still report the one
+			// the user typed — GitHub redirects the label calls either way.
+			looked := repoOf(got)
+			looked.Owner, looked.Name = repo.Owner, repo.Name
+			found[i] = &looked
+
+			return nil
+		})
+	}
+
+	if err := group.Wait(); err != nil {
+		return nil, err
+	}
+
+	out := make([]config.Repo, 0, len(repos))
+
+	for _, repo := range found {
+		if repo != nil {
+			out = append(out, *repo)
+		}
+	}
+
+	return out, nil
 }
 
 // listReposPage issues one page of whichever listing the selector calls for.

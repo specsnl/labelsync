@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -290,18 +291,7 @@ func targets(
 	opts syncOpts,
 ) ([]config.Repo, error) {
 	if len(opts.repos) > 0 {
-		out := make([]config.Repo, 0, len(opts.repos))
-
-		for _, raw := range opts.repos {
-			repo, err := config.ParseRepoRef(raw)
-			if err != nil {
-				return nil, fmt.Errorf("--%s: %w", flagRepo, err)
-			}
-
-			out = append(out, repo)
-		}
-
-		return out, nil
+		return namedTargets(ctx, app, client, resolution, opts.repos)
 	}
 
 	names, err := requestedGroups(resolution, opts.groups)
@@ -311,21 +301,86 @@ func targets(
 
 	var selectors []config.Selector
 
-	seen := make(map[string]bool, len(names))
-
 	for _, name := range names {
-		for _, selector := range resolution.SelectorsFor(name) {
-			if seen[selector.Group] {
-				continue
-			}
+		selectors = append(selectors, resolution.SelectorsFor(name)...)
+	}
 
-			seen[selector.Group] = true
+	// Each leaf is listed once, however many of the requested groups reach it,
+	// and then every requested selector judges that listing — a composed group
+	// may have narrowed the leaf, and only the selectors know how.
+	selections, err := client.Select(ctx, resolution.Leaves(selectors), app.Concurrency)
+	if err != nil {
+		return nil, err
+	}
 
-			selectors = append(selectors, selector)
+	return github.Union(github.Narrow(selections, selectors)), nil
+}
+
+// namedTargets parses the --repo values and looks up the ones a selector cannot
+// judge by name alone.
+//
+// A repository named on the command line was never enumerated, so it carries
+// no metadata. Judged as it is, it would pass skip_archived and skip_forks, and
+// never match a topics group. One GET each puts back what enumeration would
+// have known — but only for a repository some org or user selector for its
+// owner actually filters on, so a --repo covered by repos: groups alone, or by
+// none, still costs nothing.
+func namedTargets(
+	ctx context.Context,
+	app *App,
+	client *github.Client,
+	resolution *config.Resolution,
+	raw []string,
+) ([]config.Repo, error) {
+	named := make([]config.Repo, 0, len(raw))
+
+	var lookup []config.Repo
+
+	for _, ref := range raw {
+		repo, err := config.ParseRepoRef(ref)
+		if err != nil {
+			return nil, fmt.Errorf("--%s: %w", flagRepo, err)
+		}
+
+		named = append(named, repo)
+
+		if resolution.NeedsLookup(repo) {
+			lookup = append(lookup, repo)
 		}
 	}
 
-	return client.Enumerate(ctx, selectors, app.Concurrency)
+	if len(lookup) == 0 {
+		return named, nil
+	}
+
+	found, err := client.LookupRepos(ctx, lookup, app.Concurrency)
+	if err != nil {
+		return nil, err
+	}
+
+	looked := make(map[string]config.Repo, len(found))
+	for _, repo := range found {
+		looked[strings.ToLower(repo.String())] = repo
+	}
+
+	// In the order they were named. A repository that needed a lookup and did
+	// not get one could not be read, is already in the failure summary, and is
+	// left out rather than judged on facts nobody has.
+	out := make([]config.Repo, 0, len(named))
+
+	for _, repo := range named {
+		if !resolution.NeedsLookup(repo) {
+			out = append(out, repo)
+
+			continue
+		}
+
+		if got, ok := looked[strings.ToLower(repo.String())]; ok {
+			out = append(out, got)
+		}
+	}
+
+	return out, nil
 }
 
 // coveredRepos drops the repositories no configured label selects, and returns

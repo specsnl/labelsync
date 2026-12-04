@@ -91,7 +91,12 @@ repos, err := client.Enumerate(ctx, resolution.Selectors(), concurrency)     // 
 func Union(selections []Selection) []config.Repo
 ```
 
-`Select` is the primitive and `Enumerate` is `Union(Select(...))`. A run only ever wants the union;
+`Select` is the primitive and `Enumerate` is `Union(Select(...))`. `Select` is handed **leaf**
+selectors — `Resolution.Selectors()` or `Resolution.Leaves(...)` — and `Narrow(selections,
+selectors)` then answers any selector a composed group narrowed by judging its leaf's listing
+again: what the copy rejects moves to `Rejected` with the copy's reason. One listing per leaf
+answers every group that reaches it, which is why `sync` and `groups` both enumerate leaves and
+narrow afterwards. A run only ever wants the union;
 `labelsync groups` wants the per-selector answer, and having the two share one walk is what stops
 the command that explains enumeration from enumerating differently to the command that uses it.
 
@@ -110,6 +115,7 @@ decided by selector order rather than by a race.
 | `user`, the token's own | `GET /user/repos?affiliation=owner` | The only one that sees private |
 | `user`, anybody else    | `GET /users/{user}/repos`           | Public only                    |
 | `repos`                 | none                                | Passed through unenumerated    |
+| `sync --repo` target    | `GET /repos/{owner}/{repo}`         | Only when a filter needs it    |
 
 Which of the two `user` endpoints applies was decided in `config.Resolve` from the authenticated
 login, so this package does not ask who the token belongs to a second time. The authenticated
@@ -118,11 +124,31 @@ request carries `affiliation=owner` and nothing else — GitHub rejects a reques
 
 ### Filtering is free and stays free
 
-A repository listing already carries `archived`, `fork`, `private` and `has_issues` on **every
-entry**, so every filter is answered from the enumeration response. Nothing here issues a
-`GET /repos/{owner}/{repo}` to check an attribute: that would turn one request per hundred
-repositories into one per repository, for information already in hand. A test asserts no such
-request is made, because the cost only shows up as a slow run against a large org.
+A repository listing already carries `archived`, `fork`, `private`, `has_issues` and `topics` on
+**every entry**, so every filter — `topics` included — is answered from the enumeration response.
+Nothing in enumeration issues a `GET /repos/{owner}/{repo}` to check an attribute: that would turn
+one request per hundred repositories into one per repository, for information already in hand. A
+test asserts no such request is made, because the cost only shows up as a slow run against a large
+org. `repoOf` is the one mapping from an API repository to a `config.Repo`, so every path judges the
+same facts.
+
+### The `--repo` exception: `LookupRepos`
+
+```go
+func (c *Client) LookupRepos(ctx context.Context, repos []config.Repo, concurrency int) ([]config.Repo, error)
+```
+
+A repository named with `sync --repo` is never enumerated, so it has none of those facts — and
+judged without them it would pass `skip_archived` and `skip_forks` by default, and never match a
+`topics` group. `LookupRepos` reads each one with `GET /repos/{owner}/{repo}`, in parallel under the
+same `--concurrency` bound, and returns them in the order asked and **under the names asked**: a
+renamed repository answers under its new name, and the run reports the one the user typed while
+GitHub redirects the label calls.
+
+It is only called for a target that needs it — `config.Resolution.NeedsLookup`: some `org` or `user`
+selector for the repository's owner filters on archived, fork, visibility, or topics. A `--repo`
+covered only by `repos:` groups, or by none, still costs nothing. A target that cannot be read is
+recorded by `Do` and left out, like an owner that cannot be listed; anything else ends the run.
 
 The filters themselves live in `config.Selector.Reject`, offline and testable without an HTTP mock.
 This file's job is to produce the `config.Repo` values it judges — including `HasIssues`, which is

@@ -158,6 +158,13 @@ Every rule it enforces is one GitHub enforces anyway, and the value of checking 
 *message* — the line to fix, and a stable `error_kind` a CI job can branch on. A schema validator
 produces neither. See [Error Handling]({{< ref "./error-handling.md" >}}).
 
+labelsync does *ship* a JSON Schema, for editors — `internal/config/schema/v1.json`, embedded and
+printed by `labelsync schema`. It is hand-written rather than generated from the structs, so it
+adds no dependency either: a reflector such as `invopop/jsonschema` would need overrides for the
+custom `UnmarshalYAML` methods anyway, and would not write the hover descriptions that are most of
+the schema's value. A drift test holds it to the structs instead. See
+[Configuration § The JSON Schema]({{< ref "./configuration.md#the-json-schema" >}}).
+
 ---
 
 The forward-looking version of this page — including the libraries considered before any of this

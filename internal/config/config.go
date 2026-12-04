@@ -77,6 +77,26 @@ type Group struct {
 	SkipArchived bool       `yaml:"skip_archived"`
 	SkipForks    bool       `yaml:"skip_forks"`
 	Visibility   Visibility `yaml:"visibility"`
+
+	// Topics are GitHub repository topics a repository has to carry, every one
+	// of them, to be selected. Normalised to lowercase, which is the only case
+	// GitHub stores a topic in.
+	Topics []string `yaml:"topics,omitempty"`
+
+	// ExcludeTopics drops a repository carrying any one of them, after Topics
+	// has had its say. Normalised the same way.
+	ExcludeTopics []string `yaml:"exclude_topics,omitempty"`
+
+	// written is the set of keys the file itself set on this group. The
+	// defaults make an omitted filter and a written one look the same once
+	// decoded, and a filter is only an error where the file wrote it.
+	written map[string]bool
+}
+
+// wrote reports whether the file set key on this group, rather than the
+// defaults filling it in.
+func (g Group) wrote(key string) bool {
+	return g.written[key]
 }
 
 // Defaults holds the fallbacks applied to labels that do not speak for
@@ -135,6 +155,7 @@ func (g *Group) UnmarshalYAML(value *yaml.Node) error {
 	}
 
 	*g = Group(raw)
+	g.written = writtenKeys(value)
 
 	return nil
 }
@@ -251,10 +272,23 @@ func LoadFile(path string) (*Config, error) {
 // load path that a test can drive without a file, and the entry point the
 // golden normalisation fixtures go through.
 func Parse(data []byte) (*Config, error) {
-	var cfg Config
+	var (
+		cfg Config
+		doc yaml.Node
+	)
 
-	if err := yaml.Unmarshal(data, &cfg); err != nil {
+	if err := yaml.Unmarshal(data, &doc); err != nil {
 		return nil, fmt.Errorf("parsing config: %w", err)
+	}
+
+	if err := checkKeys(&doc); err != nil {
+		return nil, err
+	}
+
+	if doc.Kind != 0 {
+		if err := doc.Decode(&cfg); err != nil {
+			return nil, fmt.Errorf("parsing config: %w", err)
+		}
 	}
 
 	cfg.normalize()
@@ -336,6 +370,12 @@ func (c *Config) normalize() {
 		}
 	}
 
+	for name, group := range c.Groups {
+		group.Topics = normalizeTopics(group.Topics)
+		group.ExcludeTopics = normalizeTopics(group.ExcludeTopics)
+		c.Groups[name] = group
+	}
+
 	// Renames are matched against label names, so they are trimmed the same
 	// way: a trailing space in "to" would otherwise fail validation against a
 	// label that looks identical.
@@ -343,6 +383,28 @@ func (c *Config) normalize() {
 		c.Renames[i].From = strings.TrimSpace(c.Renames[i].From)
 		c.Renames[i].To = strings.TrimSpace(c.Renames[i].To)
 	}
+}
+
+// normalizeTopics trims and lowercases each topic and drops repeats, keeping
+// the order the file wrote them in. GitHub stores topics in lowercase only, so
+// `Docker` can only ever have meant `docker`. Whether what is left is a topic
+// GitHub would accept is checkGroupFilters' question.
+func normalizeTopics(topics []string) []string {
+	if len(topics) == 0 {
+		return topics
+	}
+
+	out := make([]string, 0, len(topics))
+
+	for _, topic := range topics {
+		topic = strings.ToLower(strings.TrimSpace(topic))
+
+		if !slices.Contains(out, topic) {
+			out = append(out, topic)
+		}
+	}
+
+	return out
 }
 
 // normalizeColor strips one leading # and lowercases the rest. Whether what is

@@ -82,6 +82,7 @@ labelsync [--config <path>]
 │     [--group <name>]... [--repo <owner/repo>]...
 ├── export <owner/repo> [--out <file>]    dump a repo's labels as config YAML
 ├── init [--force]                        scaffold a labels.yml
+├── schema                                print the config's JSON Schema
 ├── groups [--group <name>]...            resolve and list group → repo membership
 ├── cache {clear|info}                    inspect and empty the ETag store
 └── version [--dont-prettify]

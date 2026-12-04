@@ -60,7 +60,7 @@ With nothing to find, the run fails with `no_token` before any request is sent.
 
 ## Commands
 
-`sync`, `export`, `groups`, `init`, `cache`, and `version` are implemented. `sync` applies in
+`sync`, `export`, `groups`, `init`, `schema`, `cache`, and `version` are implemented. `sync` applies in
 **append mode** by default, renames included, and removes labels only under
 [`--mode=prune`](#prune).
 
@@ -385,6 +385,12 @@ at all — said out loud on stderr rather than silently. Bypassing that too woul
 one way to touch a repository the config does not cover, which is the safety property the whole
 tool rests on.
 
+It is judged exactly as enumeration would judge it. When an `org` or `user` group for its owner
+filters on something only GitHub knows — archived, fork, visibility, or topics — the run reads the
+repository once first, so an archived repository is still skipped and a `topics` group still only
+selects the repositories carrying its topics. A repository that cannot be read is reported like any
+other inaccessible one.
+
 Run [`export`](#labelsync-export) before the first sync against repositories that already have
 labels. Descriptions are authoritative, so a label whose description your config does not carry has
 its description cleared.
@@ -437,7 +443,8 @@ listed does not stop the run — the other groups still resolve, and the exit co
 ### `labelsync init`
 
 Writes a starter `labels.yml` — a worked example with an `org` group and a `repos` group,
-`defaults.groups`, a rename, and four labels — into the working directory.
+`defaults.groups`, a rename, and four labels — into the working directory. Its first line points
+editors at the [schema]({{< ref "./configuration.md#editor-support" >}}).
 
 ![labelsync init writing a scaffolded labels.yml, and the config it contains](/demo/init.gif)
 
@@ -466,6 +473,20 @@ file first.
 
 The scaffolded config is guaranteed to validate: it goes through the same rules any other config
 file does, as part of the test suite, so `init` can never hand you a file the next command rejects.
+
+### `labelsync schema`
+
+Prints the config file's [JSON Schema](https://json-schema.org/) to stdout, for an editor to
+complete keys, show what each one does, and mark a mistake before anything runs.
+
+```sh
+labelsync schema > labels.schema.json
+```
+
+The output is the schema byte for byte whatever `--output` says, because it is a file rather than
+a record. The same schema is published at <https://labelsync.specs.dev/schema/v1.json>, which is
+what the first line `init` and `export` write points at — see
+[Editor support]({{< ref "./configuration.md#editor-support" >}}).
 
 ### `labelsync version`
 

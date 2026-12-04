@@ -32,6 +32,7 @@ jobs:
           filters: |
             docs:
               - 'docs/**'
+              - 'internal/config/schema/**'
               - '.github/workflows/docs.yml'
 
   build:

@@ -34,6 +34,11 @@ var (
 	// catalogue is not a thing to do by accident, so it takes --force.
 	ErrConfigExists = errors.New("config file already exists")
 
+	// ErrUnknownConfigKey is returned when the config holds a key labelsync
+	// does not know, at any level. A misspelt key would otherwise be dropped
+	// in silence, and a dropped filter widens the repositories a group selects.
+	ErrUnknownConfigKey = errors.New("unknown config key")
+
 	// ErrUnsupportedConfigVersion is returned when the config's version field is
 	// missing, or names a schema version this binary does not understand.
 	ErrUnsupportedConfigVersion = errors.New("unsupported config version")
@@ -69,6 +74,17 @@ var (
 	// ErrAmbiguousGroupSource is returned when a group mixes sources. Exactly one
 	// of org, user, repos, or include_groups must be set.
 	ErrAmbiguousGroupSource = errors.New("ambiguous group source: set exactly one of org, user, repos, or include_groups")
+
+	// ErrInvalidGroupFilter is returned when a group sets a filter it cannot
+	// use: any filter on a repos group, whose repositories are named outright
+	// and never filtered.
+	ErrInvalidGroupFilter = errors.New("invalid group filter")
+
+	// ErrInvalidTopic is returned when a group filters on a topic GitHub could
+	// not hold: anything but lowercase letters, digits, and hyphens, starting
+	// with a letter or digit, at most 50 characters. No repository could carry
+	// such a topic, so the group would select nothing.
+	ErrInvalidTopic = errors.New("invalid topic")
 
 	// ErrCyclicGroup is returned when include_groups forms a cycle, so the group
 	// cannot be resolved to a repository set.
@@ -126,6 +142,8 @@ func KindOf(err error) string {
 		return "ambiguous_config_file"
 	case errors.Is(err, ErrConfigExists):
 		return "config_exists"
+	case errors.Is(err, ErrUnknownConfigKey):
+		return "unknown_config_key"
 	case errors.Is(err, ErrUnsupportedConfigVersion):
 		return "unsupported_config_version"
 	case errors.Is(err, ErrEmptyConfig):
@@ -144,6 +162,10 @@ func KindOf(err error) string {
 		return "unknown_group"
 	case errors.Is(err, ErrAmbiguousGroupSource):
 		return "ambiguous_group_source"
+	case errors.Is(err, ErrInvalidGroupFilter):
+		return "invalid_group_filter"
+	case errors.Is(err, ErrInvalidTopic):
+		return "invalid_topic"
 	case errors.Is(err, ErrCyclicGroup):
 		return "cyclic_group"
 	case errors.Is(err, ErrInvalidRepoRef):

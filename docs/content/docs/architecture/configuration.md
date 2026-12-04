@@ -55,23 +55,67 @@ spellings is an error even though the XDG directory holds a perfectly good file 
 config depends on which name the tool happened to look at first is worse than a run that stops.
 This is the rule specs-cli applies to `project.yml` / `project.yaml`.
 
+### Unknown keys
+
+`Parse` decodes into a `yaml.Node` first and walks it before anything is decoded into a `Config`.
+Every mapping key has to be one that the Go type it lands in declares, at every level — top level,
+`defaults`, each group, each label, each rename — or the parse fails with `ErrUnknownConfigKey`,
+the line, and where the key sits:
+
+```text
+labels.yml: unknown config key: line 5: "skip_archive" in group "all" — did you mean "skip_archived"?
+```
+
+A key that is dropped silently is not harmless here. A misspelt filter widens a group, and a wider
+group is more repositories written to: `topic: docker` under an `org:` would select the whole org.
+
+The known keys come from the structs' `yaml` tags (`yamlFields` in `keys.go`), so they cannot drift
+from the fields that would receive them, and a test pins the set per section. The suggestion is the
+known key within two edits of the unknown one, ties broken alphabetically so it is stable.
+
+The walk exists because yaml.v3's `KnownFields` does not reach through a custom `UnmarshalYAML`:
+`Groups` and `Group` decode through nodes, so a typo inside a group — the case that matters most —
+would still be dropped. Aliases are followed and `<<` merge keys are checked against the mapping
+they merge into.
+
 A YAML syntax error is not one of the run's failure modes and carries no sentinel. It is wrapped
 with the file it came from, so `KindOf` returns `""` and the message still says where to look.
+
+## The JSON Schema
+
+`internal/config/schema/v1.json` describes the config for editors. It is embedded (`Schema()`),
+printed by `labelsync schema`, and published at `SchemaURL` — the docs site mounts the same
+directory into `static/schema`, so the copy a binary prints and the one the URL serves are one
+file. `init` and `export` write `SchemaModeline` as the first line of what they produce, which is
+the comment yaml-language-server reads to find it. A `$schema:` key would not do: it is a key the
+loader does not know.
+
+The schema is an **aid, not a second validator**. It carries what a schema can say — every key with
+a description, `additionalProperties: false` everywhere, the `visibility` enum, the defaults, the
+colour pattern, the description bound — and leaves the cross-field rules (one source per group,
+known groups, cycles, renames) to `validate.go` and `resolve.go`. It is never *stricter* than the
+loader: a name is not bounded there, because the loader measures it after trimming.
+
+A drift test walks the `yaml` tags of every config struct and compares them to the schema's
+properties both ways, so a field cannot be added to the config without the schema learning about
+it. A group is typed `["object", "null"]` rather than `anyOf` the two, because a bare `self:` is
+valid and an `anyOf` turns a misspelt key into "not valid under any of the given schemas".
 
 ## Normalisation
 
 `Parse` normalises before it returns, so no later stage has to ask whether a colour still has its
 `#` or whether a label's groups have been filled in.
 
-| Input                           | Normalised to                                         |
-|---------------------------------|-------------------------------------------------------|
-| `color: "#D73A4A"`              | `d73a4a` — one leading `#` stripped, then lowercased  |
-| `name: "  type: bug  "`         | `type: bug` — trimmed                                 |
-| `from` / `to` in a rename       | Trimmed, because they are matched against label names |
-| A label with no `groups`        | A copy of `defaults.groups`                           |
-| A group with no `skip_archived` | `true`                                                |
-| A group with no `skip_forks`    | `true`                                                |
-| A group with no `visibility`    | `all`                                                 |
+| Input                                             | Normalised to                                         |
+|---------------------------------------------------|-------------------------------------------------------|
+| `color: "#D73A4A"`                                | `d73a4a` — one leading `#` stripped, then lowercased  |
+| `name: "  type: bug  "`                           | `type: bug` — trimmed                                 |
+| `from` / `to` in a rename                         | Trimmed, because they are matched against label names |
+| A label with no `groups`                          | A copy of `defaults.groups`                           |
+| A group with no `skip_archived`                   | `true`                                                |
+| A group with no `skip_forks`                      | `true`                                                |
+| A group with no `visibility`                      | `all`                                                 |
+| `topics` / `exclude_topics: [" Docker ", docker]` | `[docker]` — trimmed, lowercased, and deduplicated    |
 
 Only **one** leading `#` is stripped: `##abc` normalises to `#abc`, which is invalid, which is the
 point. Normalisation tidies, it never repairs — a repaired colour would silently apply a colour
@@ -117,23 +161,28 @@ broken rule wrapped in its sentinel. Every rule is a rule GitHub would enforce a
 locally turns a `422` discovered partway through a run into a message that names the line to fix,
 before a single request is sent.
 
-| Rule                                                       | Sentinel                      | Checked in    |
-|------------------------------------------------------------|-------------------------------|---------------|
-| `version` is present and equals `SchemaVersion`            | `ErrUnsupportedConfigVersion` | `validate.go` |
-| At least one label is defined                              | `ErrEmptyConfig`              | `validate.go` |
-| Label names are unique, compared case-insensitively        | `ErrDuplicateLabelName`       | `validate.go` |
-| Colours are unique globally, across every label            | `ErrDuplicateLabelColor`      | `validate.go` |
-| Colour is 6 hex digits                                     | `ErrInvalidColor`             | `validate.go` |
-| Description is ≤ 100 code points                           | `ErrDescriptionTooLong`       | `validate.go` |
-| Label name is 1–50 code points, measured after trimming    | `ErrInvalidLabelName`         | `validate.go` |
-| Label name is not emoji only                               | `ErrInvalidLabelName`         | `validate.go` |
-| Every group a label or `defaults.groups` names exists      | `ErrUnknownGroup`             | `validate.go` |
-| Every group has exactly one source                         | `ErrAmbiguousGroupSource`     | `resolve.go`  |
-| Every group `include_groups` names exists                  | `ErrUnknownGroup`             | `resolve.go`  |
-| `include_groups` has no cycle                              | `ErrCyclicGroup`              | `resolve.go`  |
-| `repos` entries are `owner/repo`                           | `ErrInvalidRepoRef`           | `resolve.go`  |
-| Rename `to` targets a configured label; no chained renames | `ErrInvalidRename`            | `validate.go` |
-| Rename `from` is not itself a configured label name        | `ErrInvalidRename`            | `validate.go` |
+| Rule                                                                                 | Sentinel                      | Checked in                |
+|--------------------------------------------------------------------------------------|-------------------------------|---------------------------|
+| Every key is one labelsync knows, at every level                                     | `ErrUnknownConfigKey`         | `keys.go`, during `Parse` |
+| `version` is present and equals `SchemaVersion`                                      | `ErrUnsupportedConfigVersion` | `validate.go`             |
+| At least one label is defined                                                        | `ErrEmptyConfig`              | `validate.go`             |
+| Label names are unique, compared case-insensitively                                  | `ErrDuplicateLabelName`       | `validate.go`             |
+| Colours are unique globally, across every label                                      | `ErrDuplicateLabelColor`      | `validate.go`             |
+| Colour is 6 hex digits                                                               | `ErrInvalidColor`             | `validate.go`             |
+| Description is ≤ 100 code points                                                     | `ErrDescriptionTooLong`       | `validate.go`             |
+| Label name is 1–50 code points, measured after trimming                              | `ErrInvalidLabelName`         | `validate.go`             |
+| Label name is not emoji only                                                         | `ErrInvalidLabelName`         | `validate.go`             |
+| Every group a label or `defaults.groups` names exists                                | `ErrUnknownGroup`             | `validate.go`             |
+| Every group has exactly one source                                                   | `ErrAmbiguousGroupSource`     | `resolve.go`              |
+| A `repos` group writes no filter key                                                 | `ErrInvalidGroupFilter`       | `resolve.go`              |
+| Every topic is one GitHub could hold                                                 | `ErrInvalidTopic`             | `resolve.go`              |
+| No topic is both required and excluded                                               | `ErrInvalidGroupFilter`       | `resolve.go`              |
+| A filtered composite reaches no `repos` group; levels agree on visibility and topics | `ErrInvalidGroupFilter`       | `resolve.go`              |
+| Every group `include_groups` names exists                                            | `ErrUnknownGroup`             | `resolve.go`              |
+| `include_groups` has no cycle                                                        | `ErrCyclicGroup`              | `resolve.go`              |
+| `repos` entries are `owner/repo`                                                     | `ErrInvalidRepoRef`           | `resolve.go`              |
+| Rename `to` targets a configured label; no chained renames                           | `ErrInvalidRename`            | `validate.go`             |
+| Rename `from` is not itself a configured label name                                  | `ErrInvalidRename`            | `validate.go`             |
 
 **The first failure wins**, rather than a collected list. A config file is edited by hand and
 re-run in a second, and most of the errors in a collected list are knock-on effects of the first
@@ -142,8 +191,8 @@ same one.
 
 ### The group rules live in `resolve.go`, and `Validate` reaches them through it
 
-Four of the rules above are about the group graph, and `Validate` does not implement any of them:
-`validateGroups` calls `Resolve("")` and returns its error. Resolution has to establish all four
+Six of the rules above are about the group graph, and `Validate` does not implement any of them:
+`validateGroups` calls `Resolve("")` and returns its error. Resolution has to establish all six
 before it can produce a single selector — a group with two sources has no one source to resolve, a
 cycle cannot be flattened, a `repos` entry has to parse before it can be matched — so a copy in
 `validate.go` would be a second implementation of a rule that already exists.
@@ -152,10 +201,10 @@ It *was* a second implementation, and the two drifted: one printed a cycle as `a
 other as `a -> b -> a`, and since `Validate` runs first, the message the docs promised was one no
 user ever saw. `ParseRepoRef` is the single judge of a reference for the same reason — a `repos:`
 entry in the file and a `--repo` on the command line are then held to one rule rather than to two
-that agree until they don't. The messages a user sees for these four are pinned by a test that says
+that agree until they don't. The messages a user sees for these six are pinned by a test that says
 so.
 
-The login passed to `Resolve` is empty, because none of the four rules depends on who the token
+The login passed to `Resolve` is empty, because none of the six rules depends on who the token
 belongs to — it only picks which of the two `user` endpoints a selector will use, and the
 resolution `Validate` builds is discarded. The caller that wants selectors resolves again once the
 authenticated login is known, which also means the `visibility: private` warning is raised by the
@@ -285,8 +334,8 @@ an enumerator needs to *list* repositories — kind, owner, filters — and ever
 to decide whether a repository it was handed *belongs*. Enumeration itself lives in
 `internal/github`.
 
-`Repo` is a plain struct — owner, name, and the three facts the filters look at (`Archived`,
-`Fork`, `Private`), plus `HasIssues`, which no filter looks at. That is what lets the same rule
+`Repo` is a plain struct — owner, name, and the four facts the filters look at (`Archived`,
+`Fork`, `Private`, `Topics`), plus `HasIssues`, which no filter looks at. That is what lets the same rule
 judge a repository the API listed and a repository `--repo` named directly.
 
 `Matches` has a second form that answers with its reasoning:
@@ -304,8 +353,14 @@ branches on them.
 `HasIssues` is carried rather than acted on: repository-scoped label endpoints are ungated on it,
 so a repository with issues disabled syncs normally, and the value exists only so the diff can
 *note* it. Enumeration is the only place it enters the program. An explicit `repos:` entry is never
-enumerated, so its `Archived`, `Fork`, `Private` and `HasIssues` are all unknown — nothing may treat
-them as authoritative for one.
+enumerated, so its `Archived`, `Fork`, `Private`, `Topics` and `HasIssues` are all unknown — nothing
+may treat them as authoritative for one, and nothing does: a `repos` selector judges by name alone.
+
+A `sync --repo` target is the other repository nobody enumerated, and an `org` or `user` selector
+*does* judge it on those facts. `Resolution.NeedsLookup` says when that matters — some selector for
+the repository's owner filters on archived, fork, visibility, or topics (`Selector.NeedsMetadata`)
+— and the run then reads the repository once before judging it; see
+[GitHub client § The `--repo` exception]({{< ref "./github-client.md#the---repo-exception-lookuprepos" >}}).
 
 That is why `HasIssues` is a `*bool` while the filter flags are plain: `nil` is *not known*. A plain
 bool would make every repository the config names outright look like one with issues disabled, and
@@ -327,16 +382,47 @@ that says two things, and the message names the group and what it set — `group
 user`, or `group "a" sets none of them`.
 
 `include_groups` is flattened during resolution, so no kind survives for it — a composed group
-resolves to the selectors of the groups it reaches, deduplicated by the group that defined them.
-That makes `Selectors()` an enumeration work list with no repeated walks, however many composed
-groups point at the same org.
+resolves to the selectors of the groups it reaches. `Selectors()` is the enumeration work list: the
+**leaf** selectors, as their own groups define them, one per group, so there are no repeated walks
+however many composed groups point at the same org.
+
+### Filters on a composed group are pushed down
+
+A composed group may set filters, and `flatten` ANDs them onto a **copy** of every selector it
+reaches (`narrow`):
+
+| Filter                                | Combined as                                                        |
+|---------------------------------------|--------------------------------------------------------------------|
+| `include`                             | Another glob set in `NarrowedIncludes`; one has to match per level |
+| `exclude`, `topics`, `exclude_topics` | Union                                                              |
+| `skip_archived`, `skip_forks`         | OR                                                                 |
+| `visibility`                          | Intersection; `public` with `private` is `ErrInvalidGroupFilter`   |
+
+Every rule narrows and none widens, which is the property the rest leans on: a narrowed copy
+selects a subset of its leaf. Enumeration therefore lists each leaf once, and every selector —
+narrowed or not — judges that listing again (`github.Narrow`). A copy keeps its leaf's `Group`, so
+`Leaves` can map any selector back to what has to be listed, and `Matches` for the composed group
+reads its own narrowed copies.
+
+Only the keys the composite **wrote** are pushed, from the record `Group.UnmarshalYAML` keeps.
+Pushing its defaults would make `skip_forks: true` — the default nobody wrote — override a child's
+`skip_forks: false`. A written `false` on a composite changes nothing, because OR with `false` is
+the child's own value: a composite narrows, it cannot widen.
+
+A filtered composite that reaches a `repos` group, directly or through nesting, is
+`ErrInvalidGroupFilter` with the chain — `outer -> mid -> backend` — because a named repository is
+never filtered, however it is reached. So is a topic one level requires and another excludes.
+
+Deduplication inside a composite compares whole selectors, not the group they came from: a diamond
+can reach one leaf narrowed two different ways (`php` and `node` both including `org`, with
+different topics), and the composite selects what either copy does.
 
 Composition is a DFS with two states rather than one:
 
-| Situation                           | Meaning   | Result                         |
-|-------------------------------------|-----------|--------------------------------|
-| A group reached twice, already done | A diamond | Contributes its selectors once |
-| A group reached while still open    | A cycle   | `ErrCyclicGroup`               |
+| Situation                           | Meaning   | Result                                                      |
+|-------------------------------------|-----------|-------------------------------------------------------------|
+| A group reached twice, already done | A diamond | Contributes its selectors once, unless narrowed differently |
+| A group reached while still open    | A cycle   | `ErrCyclicGroup`                                            |
 
 The cycle error names the whole chain — `a -> b -> c -> a`, with ASCII arrows — because the group it
 was *noticed* at is rarely the one the reader has to change. A group named in `include_groups` that
@@ -352,9 +438,30 @@ pass. Matching is case-insensitive (`FNM_CASEFOLD`), because GitHub's repository
 `owner/Repo` and `owner/repo` address the same repository, so a case-sensitive pattern would
 include or exclude it depending on how the API happened to spell it.
 
-Filters — the globs, `skip_archived`, `skip_forks`, `visibility` — apply to `org` and `user`
-selectors only. A `repos` entry names a repository outright and carries none of them: a filter that
+`topics` is a list, and a repository has to carry **every** topic in it: the filter narrows, as each
+of the others does. Any-of is composition — two groups, and a third with `include_groups` over both
+— rather than a second mode of the same key. Topics are lowercased, trimmed, and deduplicated during
+normalisation, because GitHub stores a topic only in lowercase; matching is case-insensitive anyway,
+so a topic the API returned in another case still counts. A topic outside GitHub's own rule
+(`^[a-z0-9][a-z0-9-]{0,49}$`) is `ErrInvalidTopic`: no repository could carry it, so the group would
+select nothing. The reason a repository was dropped names the first topic it lacks —
+`missing topic: php`.
+
+`exclude_topics` is the other direction: a repository carrying **any** of them is dropped, checked
+after `topics`, with the reason `excluded topic: deprecated`. It is normalised and validated the same
+way. A topic both required and excluded is `ErrInvalidGroupFilter` rather than a group that quietly
+selects nothing — the comparison happens after normalisation, so `docker` and `Docker` collide.
+
+Filters — the globs, `skip_archived`, `skip_forks`, `visibility`, `topics`, `exclude_topics` —
+apply to `org` and `user` selectors, and reach them from a composed group by being pushed down. A `repos` entry names a repository outright and carries none of them: a filter that
 silently dropped a repository the config asked for by name is a surprise, not a safety net.
+
+A filter *written* on a `repos` group is therefore `ErrInvalidGroupFilter` (`checkGroupFilters`,
+next to `checkGroupSource`), rather than a key that is accepted and then does nothing. Only keys
+the file wrote count: `skip_archived` and `skip_forks` default to `true` on every group, so the
+check cannot look at the decoded values. `Group.UnmarshalYAML` records the keys the mapping set —
+including those merged in through `<<` — and the check asks that record. The schema carries the
+same rule as an `if`/`then`, and a test holds its list to `filterKeys`.
 
 ### The `user` split
 
@@ -392,6 +499,17 @@ case directly for that reason.
   because the rules assume normalisation has happened. The boundary cases the API probe measured
   are in there by name — a 100-code-point emoji description and a 101, a 50-code-point name mixing
   emoji and ASCII, an emoji-only name, and a name that is only within bounds once trimmed.
+- **The schema** is held to the structs by the drift test, has to carry a description on every
+  property, and is asserted to be the first line of both the scaffold and an export.
+- **Push-down** is table-driven over each merge rule against one pair of leaves, including that an
+  omitted key on the composite changes nothing, and that narrowing never reaches back into a leaf.
+  A diamond narrowed two ways, every error with its full message and chain, and `Selectors()`
+  returning the unnarrowed leaf are pinned on their own; the command tests assert an org shared by
+  two narrowing composites is still listed once.
+- **Unknown keys** are table-driven over every level, each case pinning the whole message — line,
+  location, and suggestion — plus a file using every documented key, a bare group and a `<<`
+  merge, which has to load. The accepted keys per section are pinned against the struct tags, and
+  a struct field without a `yaml` tag fails that test.
 - **Finding the file** is table-driven over every branch of the order, including both ambiguity
   cases and both not-found cases, with the working directory and `XDG_CONFIG_HOME` pointed at
   temporary directories. Every error case also asserts `KindOf` still names the sentinel through

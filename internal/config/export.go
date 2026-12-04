@@ -71,6 +71,8 @@ func Export(repo string, labels []Label) ([]byte, error) {
 
 	var out strings.Builder
 
+	out.WriteString(SchemaModeline + "\n")
+
 	encoder := yaml.NewEncoder(&out)
 	encoder.SetIndent(exportIndent)
 
