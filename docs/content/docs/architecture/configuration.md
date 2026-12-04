@@ -55,6 +55,29 @@ spellings is an error even though the XDG directory holds a perfectly good file 
 config depends on which name the tool happened to look at first is worse than a run that stops.
 This is the rule specs-cli applies to `project.yml` / `project.yaml`.
 
+### Unknown keys
+
+`Parse` decodes into a `yaml.Node` first and walks it before anything is decoded into a `Config`.
+Every mapping key has to be one that the Go type it lands in declares, at every level — top level,
+`defaults`, each group, each label, each rename — or the parse fails with `ErrUnknownConfigKey`,
+the line, and where the key sits:
+
+```text
+labels.yml: unknown config key: line 5: "skip_archive" in group "all" — did you mean "skip_archived"?
+```
+
+A key that is dropped silently is not harmless here. A misspelt filter widens a group, and a wider
+group is more repositories written to: `topic: docker` under an `org:` would select the whole org.
+
+The known keys come from the structs' `yaml` tags (`yamlFields` in `keys.go`), so they cannot drift
+from the fields that would receive them, and a test pins the set per section. The suggestion is the
+known key within two edits of the unknown one, ties broken alphabetically so it is stable.
+
+The walk exists because yaml.v3's `KnownFields` does not reach through a custom `UnmarshalYAML`:
+`Groups` and `Group` decode through nodes, so a typo inside a group — the case that matters most —
+would still be dropped. Aliases are followed and `<<` merge keys are checked against the mapping
+they merge into.
+
 A YAML syntax error is not one of the run's failure modes and carries no sentinel. It is wrapped
 with the file it came from, so `KindOf` returns `""` and the message still says where to look.
 
@@ -117,23 +140,24 @@ broken rule wrapped in its sentinel. Every rule is a rule GitHub would enforce a
 locally turns a `422` discovered partway through a run into a message that names the line to fix,
 before a single request is sent.
 
-| Rule                                                       | Sentinel                      | Checked in    |
-|------------------------------------------------------------|-------------------------------|---------------|
-| `version` is present and equals `SchemaVersion`            | `ErrUnsupportedConfigVersion` | `validate.go` |
-| At least one label is defined                              | `ErrEmptyConfig`              | `validate.go` |
-| Label names are unique, compared case-insensitively        | `ErrDuplicateLabelName`       | `validate.go` |
-| Colours are unique globally, across every label            | `ErrDuplicateLabelColor`      | `validate.go` |
-| Colour is 6 hex digits                                     | `ErrInvalidColor`             | `validate.go` |
-| Description is ≤ 100 code points                           | `ErrDescriptionTooLong`       | `validate.go` |
-| Label name is 1–50 code points, measured after trimming    | `ErrInvalidLabelName`         | `validate.go` |
-| Label name is not emoji only                               | `ErrInvalidLabelName`         | `validate.go` |
-| Every group a label or `defaults.groups` names exists      | `ErrUnknownGroup`             | `validate.go` |
-| Every group has exactly one source                         | `ErrAmbiguousGroupSource`     | `resolve.go`  |
-| Every group `include_groups` names exists                  | `ErrUnknownGroup`             | `resolve.go`  |
-| `include_groups` has no cycle                              | `ErrCyclicGroup`              | `resolve.go`  |
-| `repos` entries are `owner/repo`                           | `ErrInvalidRepoRef`           | `resolve.go`  |
-| Rename `to` targets a configured label; no chained renames | `ErrInvalidRename`            | `validate.go` |
-| Rename `from` is not itself a configured label name        | `ErrInvalidRename`            | `validate.go` |
+| Rule                                                       | Sentinel                      | Checked in                |
+|------------------------------------------------------------|-------------------------------|---------------------------|
+| Every key is one labelsync knows, at every level           | `ErrUnknownConfigKey`         | `keys.go`, during `Parse` |
+| `version` is present and equals `SchemaVersion`            | `ErrUnsupportedConfigVersion` | `validate.go`             |
+| At least one label is defined                              | `ErrEmptyConfig`              | `validate.go`             |
+| Label names are unique, compared case-insensitively        | `ErrDuplicateLabelName`       | `validate.go`             |
+| Colours are unique globally, across every label            | `ErrDuplicateLabelColor`      | `validate.go`             |
+| Colour is 6 hex digits                                     | `ErrInvalidColor`             | `validate.go`             |
+| Description is ≤ 100 code points                           | `ErrDescriptionTooLong`       | `validate.go`             |
+| Label name is 1–50 code points, measured after trimming    | `ErrInvalidLabelName`         | `validate.go`             |
+| Label name is not emoji only                               | `ErrInvalidLabelName`         | `validate.go`             |
+| Every group a label or `defaults.groups` names exists      | `ErrUnknownGroup`             | `validate.go`             |
+| Every group has exactly one source                         | `ErrAmbiguousGroupSource`     | `resolve.go`              |
+| Every group `include_groups` names exists                  | `ErrUnknownGroup`             | `resolve.go`              |
+| `include_groups` has no cycle                              | `ErrCyclicGroup`              | `resolve.go`              |
+| `repos` entries are `owner/repo`                           | `ErrInvalidRepoRef`           | `resolve.go`              |
+| Rename `to` targets a configured label; no chained renames | `ErrInvalidRename`            | `validate.go`             |
+| Rename `from` is not itself a configured label name        | `ErrInvalidRename`            | `validate.go`             |
 
 **The first failure wins**, rather than a collected list. A config file is edited by hand and
 re-run in a second, and most of the errors in a collected list are knock-on effects of the first
@@ -392,6 +416,10 @@ case directly for that reason.
   because the rules assume normalisation has happened. The boundary cases the API probe measured
   are in there by name — a 100-code-point emoji description and a 101, a 50-code-point name mixing
   emoji and ASCII, an emoji-only name, and a name that is only within bounds once trimmed.
+- **Unknown keys** are table-driven over every level, each case pinning the whole message — line,
+  location, and suggestion — plus a file using every documented key, a bare group and a `<<`
+  merge, which has to load. The accepted keys per section are pinned against the struct tags, and
+  a struct field without a `yaml` tag fails that test.
 - **Finding the file** is table-driven over every branch of the order, including both ambiguity
   cases and both not-found cases, with the working directory and `XDG_CONFIG_HOME` pointed at
   temporary directories. Every error case also asserts `KindOf` still names the sentinel through

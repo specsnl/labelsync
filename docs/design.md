@@ -944,6 +944,7 @@ The kind strings are a public contract. They may be added to, never renamed.
 | `ErrConfigNotFound`           | `config_not_found`           |
 | `ErrAmbiguousConfigFile`      | `ambiguous_config_file`      |
 | `ErrConfigExists`             | `config_exists`              |
+| `ErrUnknownConfigKey`         | `unknown_config_key`         |
 | `ErrUnsupportedConfigVersion` | `unsupported_config_version` |
 | `ErrEmptyConfig`              | `empty_config`               |
 | `ErrDuplicateLabelName`       | `duplicate_label_name`       |
