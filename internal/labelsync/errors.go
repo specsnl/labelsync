@@ -34,6 +34,11 @@ var (
 	// catalogue is not a thing to do by accident, so it takes --force.
 	ErrConfigExists = errors.New("config file already exists")
 
+	// ErrUnknownConfigKey is returned when the config holds a key labelsync
+	// does not know, at any level. A misspelt key would otherwise be dropped
+	// in silence, and a dropped filter widens the repositories a group selects.
+	ErrUnknownConfigKey = errors.New("unknown config key")
+
 	// ErrUnsupportedConfigVersion is returned when the config's version field is
 	// missing, or names a schema version this binary does not understand.
 	ErrUnsupportedConfigVersion = errors.New("unsupported config version")
@@ -126,6 +131,8 @@ func KindOf(err error) string {
 		return "ambiguous_config_file"
 	case errors.Is(err, ErrConfigExists):
 		return "config_exists"
+	case errors.Is(err, ErrUnknownConfigKey):
+		return "unknown_config_key"
 	case errors.Is(err, ErrUnsupportedConfigVersion):
 		return "unsupported_config_version"
 	case errors.Is(err, ErrEmptyConfig):

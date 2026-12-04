@@ -251,10 +251,23 @@ func LoadFile(path string) (*Config, error) {
 // load path that a test can drive without a file, and the entry point the
 // golden normalisation fixtures go through.
 func Parse(data []byte) (*Config, error) {
-	var cfg Config
+	var (
+		cfg Config
+		doc yaml.Node
+	)
 
-	if err := yaml.Unmarshal(data, &cfg); err != nil {
+	if err := yaml.Unmarshal(data, &doc); err != nil {
 		return nil, fmt.Errorf("parsing config: %w", err)
+	}
+
+	if err := checkKeys(&doc); err != nil {
+		return nil, err
+	}
+
+	if doc.Kind != 0 {
+		if err := doc.Decode(&cfg); err != nil {
+			return nil, fmt.Errorf("parsing config: %w", err)
+		}
 	}
 
 	cfg.normalize()
