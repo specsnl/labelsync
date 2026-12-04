@@ -75,6 +75,11 @@ var (
 	// of org, user, repos, or include_groups must be set.
 	ErrAmbiguousGroupSource = errors.New("ambiguous group source: set exactly one of org, user, repos, or include_groups")
 
+	// ErrInvalidGroupFilter is returned when a group sets a filter it cannot
+	// use: any filter on a repos group, whose repositories are named outright
+	// and never filtered.
+	ErrInvalidGroupFilter = errors.New("invalid group filter")
+
 	// ErrCyclicGroup is returned when include_groups forms a cycle, so the group
 	// cannot be resolved to a repository set.
 	ErrCyclicGroup = errors.New("cyclic group composition")
@@ -151,6 +156,8 @@ func KindOf(err error) string {
 		return "unknown_group"
 	case errors.Is(err, ErrAmbiguousGroupSource):
 		return "ambiguous_group_source"
+	case errors.Is(err, ErrInvalidGroupFilter):
+		return "invalid_group_filter"
 	case errors.Is(err, ErrCyclicGroup):
 		return "cyclic_group"
 	case errors.Is(err, ErrInvalidRepoRef):

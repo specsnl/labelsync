@@ -269,6 +269,10 @@ func (c *Config) Resolve(authenticatedUser string) (*Resolution, error) {
 			return nil, err
 		}
 
+		if err := checkGroupFilters(name, group, sources[0]); err != nil {
+			return nil, err
+		}
+
 		if sources[0] == sourceIncludeGroups {
 			continue
 		}
@@ -555,6 +559,29 @@ func checkGroupSource(name string, group Group) ([]string, error) {
 	default:
 		return nil, fmt.Errorf("%w: group %q sets %s", labelsync.ErrAmbiguousGroupSource, name, strings.Join(sources, " and "))
 	}
+}
+
+// filterKeys are the group keys that narrow the repositories a source lists,
+// in the order the reference table lists them.
+var filterKeys = []string{"include", "exclude", "skip_archived", "skip_forks", "visibility"}
+
+// checkGroupFilters rejects a filter written on a repos group. A repos entry
+// names a repository outright and is never filtered out from under you, so a
+// filter there could only ever do nothing — and a key that silently does
+// nothing is one the file's author believes is doing something.
+func checkGroupFilters(name string, group Group, source string) error {
+	if source != sourceRepos {
+		return nil
+	}
+
+	for _, key := range filterKeys {
+		if group.wrote(key) {
+			return fmt.Errorf("%w: group %q names its repositories, so it cannot set %s — list only the repositories you want",
+				labelsync.ErrInvalidGroupFilter, name, key)
+		}
+	}
+
+	return nil
 }
 
 // anyGlob reports whether name matches any of the patterns. Matching is

@@ -112,6 +112,33 @@ func TestSchema_MatchesStructs(t *testing.T) {
 	}
 }
 
+// TestSchema_ReposTakesNoFilters holds the schema's "a repos group sets no
+// filter" rule to the one the loader enforces, so an editor marks exactly the
+// keys a run would reject.
+func TestSchema_ReposTakesNoFilters(t *testing.T) {
+	doc := loadSchema(t)
+	forbidden := schemaAt(t, doc, "$defs", "group", "then", "properties")
+
+	var got []string
+
+	for key, value := range forbidden {
+		if value != false {
+			t.Errorf("then.properties.%s = %v, want false", key, value)
+		}
+
+		got = append(got, key)
+	}
+
+	want := slices.Clone(filterKeys)
+
+	slices.Sort(got)
+	slices.Sort(want)
+
+	if !slices.Equal(got, want) {
+		t.Errorf("keys a repos group may not set: schema %v, loader %v", got, want)
+	}
+}
+
 func TestSchema_ModelineIsFirst(t *testing.T) {
 	exported, err := Export("specsnl/labelsync", []Label{{Name: "bug", Color: "d73a4a"}})
 	if err != nil {

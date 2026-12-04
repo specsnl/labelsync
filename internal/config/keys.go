@@ -121,6 +121,42 @@ func checkMerge(value *yaml.Node, typ reflect.Type, where string) error {
 	return nil
 }
 
+// writtenKeys returns the keys a mapping sets, including the ones it merges in
+// through "<<".
+func writtenKeys(node *yaml.Node) map[string]bool {
+	keys := make(map[string]bool)
+
+	var collect func(node *yaml.Node)
+
+	collect = func(node *yaml.Node) {
+		node = resolveAlias(node)
+
+		switch node.Kind {
+		case yaml.SequenceNode:
+			for _, item := range node.Content {
+				collect(item)
+			}
+
+		case yaml.MappingNode:
+			for i := 0; i+1 < len(node.Content); i += 2 {
+				if node.Content[i].ShortTag() == mergeTag {
+					collect(node.Content[i+1])
+
+					continue
+				}
+
+				keys[node.Content[i].Value] = true
+			}
+
+		default:
+		}
+	}
+
+	collect(node)
+
+	return keys
+}
+
 func resolveAlias(node *yaml.Node) *yaml.Node {
 	for node.Kind == yaml.AliasNode && node.Alias != nil {
 		node = node.Alias

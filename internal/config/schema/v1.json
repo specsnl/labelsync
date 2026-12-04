@@ -95,6 +95,17 @@
       "description": "A repository selector. Exactly one of org, user, repos, or include_groups is its source.",
       "type": ["object", "null"],
       "additionalProperties": false,
+      "if": { "required": ["repos"] },
+      "then": {
+        "$comment": "A repos group names its repositories outright, so it takes no filters.",
+        "properties": {
+          "include": false,
+          "exclude": false,
+          "skip_archived": false,
+          "skip_forks": false,
+          "visibility": false
+        }
+      },
       "properties": {
         "org": {
           "description": "Source: every repository of this organisation.",
@@ -107,7 +118,7 @@
           "minLength": 1
         },
         "repos": {
-          "description": "Source: these repositories, written owner/repo. A named repository is never filtered.",
+          "description": "Source: these repositories, written owner/repo. A named repository is never filtered, so a repos group takes none of the filter keys.",
           "type": "array",
           "items": {
             "type": "string",

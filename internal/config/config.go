@@ -77,6 +77,17 @@ type Group struct {
 	SkipArchived bool       `yaml:"skip_archived"`
 	SkipForks    bool       `yaml:"skip_forks"`
 	Visibility   Visibility `yaml:"visibility"`
+
+	// written is the set of keys the file itself set on this group. The
+	// defaults make an omitted filter and a written one look the same once
+	// decoded, and a filter is only an error where the file wrote it.
+	written map[string]bool
+}
+
+// wrote reports whether the file set key on this group, rather than the
+// defaults filling it in.
+func (g Group) wrote(key string) bool {
+	return g.written[key]
 }
 
 // Defaults holds the fallbacks applied to labels that do not speak for
@@ -135,6 +146,7 @@ func (g *Group) UnmarshalYAML(value *yaml.Node) error {
 	}
 
 	*g = Group(raw)
+	g.written = writtenKeys(value)
 
 	return nil
 }

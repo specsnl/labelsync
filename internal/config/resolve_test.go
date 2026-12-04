@@ -145,6 +145,79 @@ func TestResolve_Sources(t *testing.T) {
 	}
 }
 
+func TestResolve_FiltersOnRepos(t *testing.T) {
+	tests := []struct {
+		name string
+		yaml string
+		err  error
+		want string
+	}{
+		{
+			name: "include",
+			yaml: "groups:\n  backend:\n    repos: [specsnl/api]\n    include: [\"a*\"]\n",
+			err:  labelsync.ErrInvalidGroupFilter,
+			want: `invalid group filter: group "backend" names its repositories, so it cannot set include — list only the repositories you want`,
+		},
+		{
+			name: "exclude",
+			yaml: "groups:\n  backend:\n    repos: [specsnl/api]\n    exclude: [api]\n",
+			err:  labelsync.ErrInvalidGroupFilter,
+		},
+		{
+			name: "skip_archived written as its default is still written",
+			yaml: "groups:\n  backend:\n    repos: [specsnl/api]\n    skip_archived: true\n",
+			err:  labelsync.ErrInvalidGroupFilter,
+		},
+		{
+			name: "skip_forks",
+			yaml: "groups:\n  backend:\n    repos: [specsnl/api]\n    skip_forks: false\n",
+			err:  labelsync.ErrInvalidGroupFilter,
+		},
+		{
+			name: "visibility",
+			yaml: "groups:\n  backend:\n    repos: [specsnl/api]\n    visibility: all\n",
+			err:  labelsync.ErrInvalidGroupFilter,
+		},
+		{
+			name: "a filter merged in through <<",
+			yaml: "groups:\n  base: &base\n    org: specsnl\n    exclude: [x]\n  backend:\n    <<: *base\n    org: \"\"\n    repos: [specsnl/api]\n",
+			err:  labelsync.ErrInvalidGroupFilter,
+		},
+		{
+			name: "a repos group with no filter keys",
+			yaml: "groups:\n  backend:\n    repos: [specsnl/api]\n",
+		},
+		{
+			name: "filters on an org group",
+			yaml: "groups:\n  backend:\n    org: specsnl\n    include: [\"a*\"]\n    exclude: [x]\n    skip_archived: false\n    skip_forks: false\n    visibility: public\n",
+		},
+		{
+			name: "filters on a user group",
+			yaml: "groups:\n  backend:\n    user: someone\n    exclude: [x]\n",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			_, err := resolve(t, test.yaml, "")
+
+			if test.err == nil {
+				if err != nil {
+					t.Fatalf("Resolve returned an unexpected error: %v", err)
+				}
+
+				return
+			}
+
+			assertSentinel(t, err, test.err)
+
+			if test.want != "" && err.Error() != test.want {
+				t.Errorf("error =\n  %s\nwant\n  %s", err, test.want)
+			}
+		})
+	}
+}
+
 // TestResolve_AmbiguousSourceNamesTheGroup pins that the message says which
 // group is wrong and what it set: a config with a dozen groups is otherwise a
 // search rather than a fix.

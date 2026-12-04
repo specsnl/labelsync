@@ -24,7 +24,7 @@ version: 1
 # A group has exactly one source: org, user, repos, or include_groups.
 # include, exclude, skip_archived, skip_forks, and visibility apply to the org
 # and user sources only — a repos entry names a repository outright and is
-# never filtered out from under you.
+# never filtered out from under you, so a repos group cannot set them.
 groups:
   everything:
     org: your-org
