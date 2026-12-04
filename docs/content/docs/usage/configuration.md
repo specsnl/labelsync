@@ -26,6 +26,33 @@ when the other one holds a perfectly good file. The ETag cache lives under
 `--config` takes a file or a directory: `--config ./ops` searches `./ops` for both spellings, the
 same way the working directory is searched.
 
+## Editor support
+
+The files `labelsync init` and `labelsync export` write start with a line that points editors at
+the config's JSON Schema:
+
+```yaml
+# yaml-language-server: $schema=https://labelsync.specs.dev/schema/v1.json
+```
+
+Add the same line to a file you wrote by hand. With it, an editor completes keys, shows what each
+one does on hover, and marks an unknown key or a malformed colour as you type.
+
+| Editor                          | What it takes                                                                                 |
+|---------------------------------|-----------------------------------------------------------------------------------------------|
+| VS Code                         | The Red Hat YAML extension, which reads the line above                                        |
+| Neovim, Helix, Zed              | `yaml-language-server`, which reads the line above                                            |
+| IntelliJ IDEA, GoLand, PhpStorm | A mapping under *Settings → Languages & Frameworks → Schemas and DTDs → JSON Schema Mappings* |
+| Offline                         | `labelsync schema > labels.schema.json`, and point the line at that file instead of the URL   |
+
+The schema is an aid, not the judge: `labelsync` validates the file itself on every run, and also
+checks what a schema cannot express — a group having exactly one source, a label naming a group
+that exists, renames that land on a label.
+
+labelsync is deliberately not in the [SchemaStore](https://www.schemastore.org/) catalogue, which
+editors consult by file name. Other label tools use `labels.yml` too — `.github/labels.yml` is
+common — and a catalogue entry would mark their files as invalid.
+
 ## A complete example
 
 ```yaml

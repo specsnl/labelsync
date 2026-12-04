@@ -81,6 +81,26 @@ they merge into.
 A YAML syntax error is not one of the run's failure modes and carries no sentinel. It is wrapped
 with the file it came from, so `KindOf` returns `""` and the message still says where to look.
 
+## The JSON Schema
+
+`internal/config/schema/v1.json` describes the config for editors. It is embedded (`Schema()`),
+printed by `labelsync schema`, and published at `SchemaURL` — the docs site mounts the same
+directory into `static/schema`, so the copy a binary prints and the one the URL serves are one
+file. `init` and `export` write `SchemaModeline` as the first line of what they produce, which is
+the comment yaml-language-server reads to find it. A `$schema:` key would not do: it is a key the
+loader does not know.
+
+The schema is an **aid, not a second validator**. It carries what a schema can say — every key with
+a description, `additionalProperties: false` everywhere, the `visibility` enum, the defaults, the
+colour pattern, the description bound — and leaves the cross-field rules (one source per group,
+known groups, cycles, renames) to `validate.go` and `resolve.go`. It is never *stricter* than the
+loader: a name is not bounded there, because the loader measures it after trimming.
+
+A drift test walks the `yaml` tags of every config struct and compares them to the schema's
+properties both ways, so a field cannot be added to the config without the schema learning about
+it. A group is typed `["object", "null"]` rather than `anyOf` the two, because a bare `self:` is
+valid and an `anyOf` turns a misspelt key into "not valid under any of the given schemas".
+
 ## Normalisation
 
 `Parse` normalises before it returns, so no later stage has to ask whether a colour still has its
@@ -416,6 +436,8 @@ case directly for that reason.
   because the rules assume normalisation has happened. The boundary cases the API probe measured
   are in there by name — a 100-code-point emoji description and a 101, a 50-code-point name mixing
   emoji and ASCII, an emoji-only name, and a name that is only within bounds once trimmed.
+- **The schema** is held to the structs by the drift test, has to carry a description on every
+  property, and is asserted to be the first line of both the scaffold and an export.
 - **Unknown keys** are table-driven over every level, each case pinning the whole message — line,
   location, and suggestion — plus a file using every documented key, a bare group and a `<<`
   merge, which has to load. The accepted keys per section are pinned against the struct tags, and
