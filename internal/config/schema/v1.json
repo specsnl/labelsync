@@ -132,30 +132,30 @@
           "$ref": "#/$defs/groupNames"
         },
         "include": {
-          "description": "Filter (org and user): keep only repositories whose name matches one of these globs. Matched against the name, not owner/name.",
+          "description": "Filter (org, user, or include_groups, where it narrows every group included): keep only repositories whose name matches one of these globs. Matched against the name, not owner/name.",
           "$ref": "#/$defs/globs"
         },
         "exclude": {
-          "description": "Filter (org and user): drop repositories whose name matches one of these globs. Applied after include.",
+          "description": "Filter (org, user, or include_groups, where it narrows every group included): drop repositories whose name matches one of these globs. Applied after include.",
           "$ref": "#/$defs/globs"
         },
         "skip_archived": {
-          "description": "Filter (org and user): drop archived repositories, which reject writes.",
+          "description": "Filter (org, user, or include_groups, where it narrows every group included): drop archived repositories, which reject writes.",
           "type": "boolean",
           "default": true
         },
         "skip_forks": {
-          "description": "Filter (org and user): drop forks.",
+          "description": "Filter (org, user, or include_groups, where it narrows every group included): drop forks.",
           "type": "boolean",
           "default": true
         },
         "visibility": {
-          "description": "Filter (org and user): which repositories to keep by visibility.",
+          "description": "Filter (org, user, or include_groups, where it narrows every group included): which repositories to keep by visibility.",
           "enum": ["all", "public", "private"],
           "default": "all"
         },
         "topics": {
-          "description": "Filter (org and user): keep only repositories that carry every one of these GitHub topics. For any of several topics, combine groups with include_groups.",
+          "description": "Filter (org, user, or include_groups, where it narrows every group included): keep only repositories that carry every one of these GitHub topics. For any of several topics, combine groups with include_groups.",
           "type": "array",
           "items": {
             "type": "string",
@@ -163,7 +163,7 @@
           }
         },
         "exclude_topics": {
-          "description": "Filter (org and user): drop repositories that carry any one of these GitHub topics.",
+          "description": "Filter (org, user, or include_groups, where it narrows every group included): drop repositories that carry any one of these GitHub topics.",
           "type": "array",
           "items": {
             "type": "string",

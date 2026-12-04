@@ -142,3 +142,122 @@ func TestSync_RepoFlagIsJudgedByTopics(t *testing.T) {
 		})
 	}
 }
+
+// pushDownConfig composes one org two ways, each narrowed by its own topic,
+// and labels each composite differently.
+const pushDownConfig = `
+version: 1
+
+groups:
+  org:
+    org: specsnl
+  php-images:
+    include_groups: [org]
+    topics: [php]
+  node-images:
+    include_groups: [org]
+    topics: [node]
+
+labels:
+  - name: "lang: php"
+    color: "4f5d95"
+    description: "PHP"
+    groups: [php-images]
+  - name: "lang: node"
+    color: "339933"
+    description: "Node"
+    groups: [node-images]
+`
+
+func TestGroups_PushesFiltersDown(t *testing.T) {
+	handler, log := watch(topicsAPI())
+
+	app, flags := fakeGitHub(t, handler)
+	config := writeConfig(t, pushDownConfig)
+
+	_, stdout, stderr, err := runApp(t, app, nil, args(config, flags, "--output", "json", "groups")...)
+	if err != nil {
+		t.Fatalf("groups: %v", err)
+	}
+
+	want := map[string]string{
+		"org":         "specsnl/node-22,specsnl/php-8.4",
+		"php-images":  "specsnl/php-8.4",
+		"node-images": "specsnl/node-22",
+	}
+
+	for _, row := range jsonLines(t, stdout) {
+		name, _ := row["group"].(string)
+
+		var repos []string
+		for _, repo := range row["repos"].([]any) {
+			repos = append(repos, repo.(string))
+		}
+
+		if got := strings.Join(repos, ","); got != want[name] {
+			t.Errorf("group %s selects %s, want %s", name, got, want[name])
+		}
+	}
+
+	if !strings.Contains(stderr, `php-images\": specsnl/node-22 filtered out — missing topic: php`) {
+		t.Errorf("stderr = %q, want node-22 explained under php-images", stderr)
+	}
+
+	listings := 0
+
+	for _, request := range log.all() {
+		if strings.Contains(request, "/orgs/specsnl/repos") {
+			listings++
+		}
+	}
+
+	if listings != 1 {
+		t.Errorf("the org was listed %d times, want once for all three groups", listings)
+	}
+}
+
+// Two composites narrowing one leaf differently, requested together: each
+// repository is synced with the labels of the composite that selects it.
+func TestSync_PushedDownFiltersShareOneListing(t *testing.T) {
+	handler, log := watch(topicsAPI())
+
+	app, flags := fakeGitHub(t, handler)
+	config := writeConfig(t, pushDownConfig)
+
+	_, stdout, _, err := runApp(t, app, nil, args(config, flags, "--output", "json", "sync", "--dry-run",
+		"--group", "php-images", "--group", "node-images")...)
+	if err != nil && exit.Of(err) != exit.Drift {
+		t.Fatalf("sync: %v", err)
+	}
+
+	planned := make(map[string][]string)
+
+	for _, row := range jsonLines(t, stdout) {
+		repo, _ := row["repo"].(string)
+		label, _ := row["name"].(string)
+
+		if repo != "" && label != "" {
+			planned[repo] = append(planned[repo], label)
+		}
+	}
+
+	if got := strings.Join(planned["specsnl/php-8.4"], ","); got != "lang: php" {
+		t.Errorf("php-8.4 planned %q, want lang: php only", got)
+	}
+
+	if got := strings.Join(planned["specsnl/node-22"], ","); got != "lang: node" {
+		t.Errorf("node-22 planned %q, want lang: node only", got)
+	}
+
+	listings := 0
+
+	for _, request := range log.all() {
+		if strings.Contains(request, "/orgs/specsnl/repos") {
+			listings++
+		}
+	}
+
+	if listings != 1 {
+		t.Errorf("the org was listed %d times, want once", listings)
+	}
+}

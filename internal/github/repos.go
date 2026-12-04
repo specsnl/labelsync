@@ -202,6 +202,61 @@ func compareRepos(a, b config.Repo) int {
 	return strings.Compare(a.Name, b.Name)
 }
 
+// Narrow answers each selector from the selection of the leaf it came from.
+//
+// A composed group that sets filters narrows the selectors of the groups it
+// includes, and a narrowed selector selects a subset of its leaf. So the leaf
+// is listed once, and each selector judges that listing again: what the leaf
+// selected and the copy rejects moves to Rejected with the copy's reason, and
+// what the leaf rejected stays rejected. One listing answers every group that
+// reaches the leaf, however differently each of them narrowed it.
+//
+// selections are the leaves' answers, from [Client.Select]; a selector whose
+// leaf has no selection — its owner could not be listed — is answered empty.
+func Narrow(selections []Selection, selectors []config.Selector) []Selection {
+	byGroup := make(map[string]Selection, len(selections))
+	for _, selection := range selections {
+		byGroup[selection.Selector.Group] = selection
+	}
+
+	out := make([]Selection, 0, len(selectors))
+
+	for _, selector := range selectors {
+		out = append(out, byGroup[selector.Group].judge(selector))
+	}
+
+	return out
+}
+
+// judge re-applies a selector to what this selection listed.
+func (s Selection) judge(selector config.Selector) Selection {
+	if selector.Kind == config.SourceRepos {
+		return Selection{Selector: selector, Repos: s.Repos}
+	}
+
+	out := Selection{Selector: selector}
+
+	for _, repo := range s.Repos {
+		if reason := selector.Reject(repo); reason != "" {
+			out.Rejected = append(out.Rejected, Rejected{Repo: repo, Reason: reason})
+
+			continue
+		}
+
+		out.Repos = append(out.Repos, repo)
+	}
+
+	for _, rejected := range s.Rejected {
+		if reason := selector.Reject(rejected.Repo); reason != "" {
+			rejected.Reason = reason
+		}
+
+		out.Rejected = append(out.Rejected, rejected)
+	}
+
+	return out
+}
+
 // selectorRepos lists one selector's repositories and splits them into the ones
 // it selects and the ones its filters removed.
 //

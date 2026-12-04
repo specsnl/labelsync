@@ -103,11 +103,6 @@ func runGroups(cmd *cobra.Command, app *App, wanted []string) error {
 		return err
 	}
 
-	byGroup := make(map[string]github.Selection, len(selections))
-	for _, selection := range selections {
-		byGroup[selection.Selector.Group] = selection
-	}
-
 	rows := make([]groupRow, 0, len(names))
 
 	for _, name := range names {
@@ -115,15 +110,17 @@ func runGroups(cmd *cobra.Command, app *App, wanted []string) error {
 		// `.repos | length` answers 0 instead of failing on a null.
 		row := groupRow{Group: name, Source: sourceOf(cfg.Groups[name]), Repos: []string{}}
 
-		for _, selector := range resolution.SelectorsFor(name) {
-			selection := byGroup[selector.Group]
+		// Judged per selector, because a composed group may have narrowed the
+		// leaves it includes — its row is not simply theirs.
+		answered := github.Narrow(selections, resolution.SelectorsFor(name))
 
+		for _, selection := range answered {
 			for _, repo := range selection.Repos {
 				row.Repos = append(row.Repos, repo.String())
 			}
-
-			reportRejected(app, name, selection)
 		}
+
+		reportRejected(app, name, answered, row.Repos)
 
 		// Deduplicated because two selectors of a composed group may both reach
 		// the same repository, and a group does not select it twice.
@@ -167,9 +164,25 @@ func runGroups(cmd *cobra.Command, app *App, wanted []string) error {
 // `labelsync groups --output=json | jq` has to keep working. It is one line per
 // repository and deliberately not summarised — the reader is here because one
 // specific repository is missing, and a count would not tell them which.
-func reportRejected(app *App, group string, selection github.Selection) {
-	for _, rejected := range selection.Rejected {
-		app.Out.Info("group %q: %s filtered out — %s", group, rejected.Repo, rejected.Reason)
+//
+// A repository is reported once per group, and not at all when another of the
+// group's selectors selected it: a diamond can reach one leaf narrowed two ways,
+// and the group selects what either of them does.
+func reportRejected(app *App, group string, selections []github.Selection, selected []string) {
+	reported := make(map[string]bool)
+
+	for _, selection := range selections {
+		for _, rejected := range selection.Rejected {
+			repo := rejected.Repo.String()
+
+			if reported[repo] || slices.Contains(selected, repo) {
+				continue
+			}
+
+			reported[repo] = true
+
+			app.Out.Info("group %q: %s filtered out — %s", group, rejected.Repo, rejected.Reason)
+		}
 	}
 }
 

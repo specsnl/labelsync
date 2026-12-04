@@ -301,21 +301,19 @@ func targets(
 
 	var selectors []config.Selector
 
-	seen := make(map[string]bool, len(names))
-
 	for _, name := range names {
-		for _, selector := range resolution.SelectorsFor(name) {
-			if seen[selector.Group] {
-				continue
-			}
-
-			seen[selector.Group] = true
-
-			selectors = append(selectors, selector)
-		}
+		selectors = append(selectors, resolution.SelectorsFor(name)...)
 	}
 
-	return client.Enumerate(ctx, selectors, app.Concurrency)
+	// Each leaf is listed once, however many of the requested groups reach it,
+	// and then every requested selector judges that listing — a composed group
+	// may have narrowed the leaf, and only the selectors know how.
+	selections, err := client.Select(ctx, resolution.Leaves(selectors), app.Concurrency)
+	if err != nil {
+		return nil, err
+	}
+
+	return github.Union(github.Narrow(selections, selectors)), nil
 }
 
 // namedTargets parses the --repo values and looks up the ones a selector cannot

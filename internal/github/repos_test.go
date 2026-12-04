@@ -779,3 +779,55 @@ func TestLookupReposFailsOnRunErrors(t *testing.T) {
 		t.Fatal("LookupRepos() error = nil, want the 401 to end the run")
 	}
 }
+
+// TestNarrowJudgesTheLeafListingAgain covers a composite's answer: its
+// narrowed selector re-judges what the leaf listed, moving what it rejects to
+// Rejected with its own reason and keeping what the leaf already rejected.
+func TestNarrowJudgesTheLeafListingAgain(t *testing.T) {
+	leaf := orgSelector("org", "specsnl")
+	leaf.SkipArchived = true
+
+	narrowed := leaf
+	narrowed.Topics = []string{"php"}
+
+	php := config.Repo{Owner: "specsnl", Name: "php-8.4", Topics: []string{"php"}}
+	node := config.Repo{Owner: "specsnl", Name: "node-22", Topics: []string{"node"}}
+	old := config.Repo{Owner: "specsnl", Name: "php-5.6", Archived: true, Topics: []string{"php"}}
+
+	selections := []Selection{{
+		Selector: leaf,
+		Repos:    []config.Repo{php, node},
+		Rejected: []Rejected{{Repo: old, Reason: "archived, and skip_archived is on"}},
+	}}
+
+	got := Narrow(selections, []config.Selector{narrowed, leaf, orgSelector("gone", "nobody")})
+
+	if len(got) != 3 {
+		t.Fatalf("Narrow() returned %d selections, want one per selector", len(got))
+	}
+
+	if repos := names(got[0].Repos); !slicesEqual(repos, []string{"specsnl/php-8.4"}) {
+		t.Errorf("narrowed selects %v, want [specsnl/php-8.4]", repos)
+	}
+
+	reasons := make(map[string]string)
+	for _, rejected := range got[0].Rejected {
+		reasons[rejected.Repo.String()] = rejected.Reason
+	}
+
+	if reasons["specsnl/node-22"] != "missing topic: php" {
+		t.Errorf("node-22 rejected for %q, want the narrowed selector's reason", reasons["specsnl/node-22"])
+	}
+
+	if reasons["specsnl/php-5.6"] != "archived, and skip_archived is on" {
+		t.Errorf("php-5.6 rejected for %q, want it still rejected as archived", reasons["specsnl/php-5.6"])
+	}
+
+	if repos := names(got[1].Repos); !slicesEqual(repos, []string{"specsnl/php-8.4", "specsnl/node-22"}) {
+		t.Errorf("the leaf itself selects %v, want its own answer unchanged", repos)
+	}
+
+	if len(got[2].Repos) != 0 || got[2].Selector.Group != "gone" {
+		t.Errorf("a selector with no listed leaf = %+v, want an empty answer", got[2])
+	}
+}

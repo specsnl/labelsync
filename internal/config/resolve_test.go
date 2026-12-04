@@ -1111,3 +1111,220 @@ func assertSentinel(t *testing.T, err, want error) {
 		t.Errorf("KindOf(err) = %q, want %q", got, labelsync.KindOf(want))
 	}
 }
+
+// pushDownBase is two leaves for the push-down tests to compose: an org with
+// every default filter turned off, and a user with the defaults left alone.
+const pushDownBase = "groups:\n" +
+	"  org:\n    org: specsnl\n    skip_archived: false\n    skip_forks: false\n    include: [\"php-*\", \"node-*\"]\n" +
+	"  personal:\n    user: someone\n"
+
+func TestResolve_PushDown(t *testing.T) {
+	php := config.Repo{Owner: "specsnl", Name: "php-8.4", Topics: []string{"docker", "php"}}
+	node := config.Repo{Owner: "specsnl", Name: "node-22", Topics: []string{"docker", "node"}}
+	fork := config.Repo{Owner: "specsnl", Name: "php-fork", Fork: true, Topics: []string{"docker"}}
+	private := config.Repo{Owner: "specsnl", Name: "php-secret", Private: true}
+	dots := config.Repo{Owner: "someone", Name: "dots", Topics: []string{"dotfiles"}}
+
+	tests := []struct {
+		name      string
+		composite string
+		selected  []config.Repo
+		rejected  []config.Repo
+	}{
+		{
+			name:      "no filters: the union, untouched",
+			composite: "    include_groups: [org, personal]\n",
+			selected:  []config.Repo{php, node, fork, private, dots},
+		},
+		{
+			name:      "topics narrow every child",
+			composite: "    include_groups: [org, personal]\n    topics: [docker]\n",
+			selected:  []config.Repo{php, node, fork},
+			rejected:  []config.Repo{private, dots},
+		},
+		{
+			name:      "topics add to a child's own",
+			composite: "    include_groups: [org]\n    topics: [php]\n    exclude_topics: [node]\n",
+			selected:  []config.Repo{php},
+			rejected:  []config.Repo{node, private},
+		},
+		{
+			name:      "include: a glob has to match at every level",
+			composite: "    include_groups: [org]\n    include: [\"*-8.4\", \"*-22\"]\n",
+			selected:  []config.Repo{php, node},
+			rejected:  []config.Repo{fork, private},
+		},
+		{
+			name:      "exclude adds to the child's",
+			composite: "    include_groups: [org]\n    exclude: [\"node-*\"]\n",
+			selected:  []config.Repo{php, fork, private},
+			rejected:  []config.Repo{node},
+		},
+		{
+			name:      "skip_forks: true on the composite drops the child's forks",
+			composite: "    include_groups: [org]\n    skip_forks: true\n",
+			selected:  []config.Repo{php, node, private},
+			rejected:  []config.Repo{fork},
+		},
+		{
+			name:      "an omitted skip_forks on the composite leaves the child's false alone",
+			composite: "    include_groups: [org]\n    topics: [docker]\n",
+			selected:  []config.Repo{fork},
+		},
+		{
+			name:      "visibility narrows",
+			composite: "    include_groups: [org]\n    visibility: public\n",
+			selected:  []config.Repo{php, node, fork},
+			rejected:  []config.Repo{private},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			res, err := resolve(t, pushDownBase+"  composite:\n"+test.composite, "")
+			if err != nil {
+				t.Fatalf("Resolve returned an unexpected error: %v", err)
+			}
+
+			for _, repo := range test.selected {
+				if !res.Matches("composite", repo) {
+					t.Errorf("composite does not select %s, want it selected", repo)
+				}
+			}
+
+			for _, repo := range test.rejected {
+				if res.Matches("composite", repo) {
+					t.Errorf("composite selects %s, want it filtered out", repo)
+				}
+			}
+
+			// Narrowing a composite never reaches back into the leaves.
+			if !res.Matches("org", node) || !res.Matches("org", fork) {
+				t.Error("the org leaf lost repositories to a composite's filters")
+			}
+		})
+	}
+}
+
+// A diamond reaches one leaf by two paths, narrowed two ways; the group
+// selects what either path does.
+func TestResolve_PushDownDiamond(t *testing.T) {
+	const doc = "groups:\n" +
+		"  leaf:\n    org: specsnl\n" +
+		"  php:\n    include_groups: [leaf]\n    topics: [php]\n" +
+		"  node:\n    include_groups: [leaf]\n    topics: [node]\n" +
+		"  either:\n    include_groups: [php, node]\n" +
+		"  both:\n    include_groups: [php, node]\n    topics: [docker]\n"
+
+	res, err := resolve(t, doc, "")
+	if err != nil {
+		t.Fatalf("Resolve returned an unexpected error: %v", err)
+	}
+
+	php := config.Repo{Owner: "specsnl", Name: "php-8.4", Topics: []string{"php"}}
+	node := config.Repo{Owner: "specsnl", Name: "node-22", Topics: []string{"node", "docker"}}
+	plain := config.Repo{Owner: "specsnl", Name: "labelsync"}
+
+	for _, tc := range []struct {
+		group string
+		repo  config.Repo
+		want  bool
+	}{
+		{"either", php, true},
+		{"either", node, true},
+		{"either", plain, false},
+		{"both", php, false},
+		{"both", node, true},
+		{"leaf", plain, true},
+	} {
+		if got := res.Matches(tc.group, tc.repo); got != tc.want {
+			t.Errorf("Matches(%s, %s) = %t, want %t", tc.group, tc.repo, got, tc.want)
+		}
+	}
+
+	if got := len(res.SelectorsFor("either")); got != 2 {
+		t.Errorf("SelectorsFor(either) has %d selectors, want the leaf narrowed two ways", got)
+	}
+
+	// Enumeration still walks the leaf once, as its own group defines it.
+	leaves := res.Selectors()
+	if len(leaves) != 1 || leaves[0].Group != "leaf" || len(leaves[0].Topics) != 0 {
+		t.Errorf("Selectors() = %+v, want the one unnarrowed leaf", leaves)
+	}
+
+	if got := res.Leaves(res.SelectorsFor("both")); len(got) != 1 || got[0].Group != "leaf" || len(got[0].Topics) != 0 {
+		t.Errorf("Leaves(both) = %+v, want the unnarrowed leaf", got)
+	}
+}
+
+func TestResolve_PushDownErrors(t *testing.T) {
+	tests := []struct {
+		name string
+		yaml string
+		want string
+	}{
+		{
+			name: "a filtered composite including a repos group",
+			yaml: "groups:\n  backend:\n    repos: [specsnl/api]\n  docker:\n    include_groups: [backend]\n    topics: [docker]\n",
+			want: `invalid group filter: group "docker" sets topics, and includes the repos group "backend" (docker -> backend) — a named repository is never filtered`,
+		},
+		{
+			name: "through nesting",
+			yaml: "groups:\n  backend:\n    repos: [specsnl/api]\n  mid:\n    include_groups: [backend]\n" +
+				"  outer:\n    include_groups: [mid]\n    exclude: [x]\n",
+			want: `invalid group filter: group "outer" sets exclude, and includes the repos group "backend" (outer -> mid -> backend) — a named repository is never filtered`,
+		},
+		{
+			name: "visibility that admits nothing",
+			yaml: "groups:\n  secret:\n    org: specsnl\n    visibility: private\n  open:\n    include_groups: [secret]\n    visibility: public\n",
+			want: `invalid group filter: group "open" sets visibility public, and includes group "secret", which selects visibility private — together they select nothing`,
+		},
+		{
+			name: "a topic required on one level and excluded on another",
+			yaml: "groups:\n  images:\n    org: specsnl\n    exclude_topics: [docker]\n  docker:\n    include_groups: [images]\n    topics: [docker]\n",
+			want: `invalid group filter: group "docker" and the group "images" it includes between them both require and exclude the topic "docker", so it can never select anything`,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			_, err := resolve(t, test.yaml, "")
+
+			assertSentinel(t, err, labelsync.ErrInvalidGroupFilter)
+
+			if err.Error() != test.want {
+				t.Errorf("error =\n  %s\nwant\n  %s", err, test.want)
+			}
+		})
+	}
+}
+
+// An unfiltered composite may include a repos group, as it always could.
+func TestResolve_UnfilteredCompositeIncludesRepos(t *testing.T) {
+	const doc = "groups:\n  backend:\n    repos: [specsnl/api]\n  all:\n    include_groups: [backend]\n"
+
+	res, err := resolve(t, doc, "")
+	if err != nil {
+		t.Fatalf("Resolve returned an unexpected error: %v", err)
+	}
+
+	if !res.Matches("all", config.Repo{Owner: "specsnl", Name: "api"}) {
+		t.Error("all does not select specsnl/api")
+	}
+}
+
+// A composite's filter can make a --repo target worth a lookup even when the
+// leaf's own filters are all name-only.
+func TestResolution_NeedsLookupSeesCompositeFilters(t *testing.T) {
+	const doc = "groups:\n  org:\n    org: specsnl\n    skip_archived: false\n    skip_forks: false\n" +
+		"  docker:\n    include_groups: [org]\n    topics: [docker]\n"
+
+	res, err := resolve(t, doc, "")
+	if err != nil {
+		t.Fatalf("Resolve returned an unexpected error: %v", err)
+	}
+
+	if !res.NeedsLookup(config.Repo{Owner: "specsnl", Name: "x"}) {
+		t.Error("NeedsLookup = false, want the composite's topics to call for a lookup")
+	}
+}
